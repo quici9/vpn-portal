@@ -6,7 +6,7 @@
 # What it does, each step safe to repeat:
 #   1. code to /opt/vpn-portal, venv with pinned requirements
 #   2. /etc/vpn-portal/env (taken over from the old manager's .env the first time) and
-#      /etc/vpn-portal/templates.toml (only if missing)
+#      /etc/vpn-portal/policy.toml (the example, only if missing: write the real one)
 #   3. server.conf: the dynamic pool moves to .200-.253 so registered profiles get fixed
 #      addresses .2-.199; explicit-exit-notify so clients reconnect at once after a
 #      restart (backup next to it; OpenVPN restarted, every session reconnects)
@@ -84,12 +84,14 @@ fi
 if grep -q '^OPENVPN_INSTALL_SCRIPT=' "$ETC/env"; then
     sed -i "s|^OPENVPN_INSTALL_SCRIPT=.*|OPENVPN_INSTALL_SCRIPT=$DEST/openvpn-install.sh|" "$ETC/env"
 fi
-if [ ! -f "$ETC/templates.toml" ]; then
-    install -m 0644 -o root -g root "$SRC/deploy/templates.toml" "$ETC/templates.toml"
-    echo "   NEW $ETC/templates.toml"
+if [ ! -f "$ETC/policy.toml" ]; then
+    install -m 0644 -o root -g root "$SRC/deploy/policy.toml" "$ETC/policy.toml"
+    echo "   NEW $ETC/policy.toml from the EXAMPLE: put your networks, names and quick fills in it"
 fi
-"$DEST/venv/bin/python" -c "import sys; sys.path.insert(0, '$DEST'); from vpnportal import templates; templates.load(__import__('pathlib').Path('$ETC/templates.toml'))" \
-    || fail "$ETC/templates.toml is invalid"
+"$DEST/venv/bin/python" -c "import sys; sys.path.insert(0, '$DEST'); from vpnportal import policy; policy.load(__import__('pathlib').Path('$ETC/policy.toml'))" \
+    || fail "$ETC/policy.toml is invalid"
+# templates.toml of the first version stays: sync reads it once to give the profiles
+# registered under a template their own access (vpnportal list shows the result).
 install -d -m 0700 -o root -g root /var/lib/vpn-portal
 
 say "server.conf: dynamic pool 10.8.0.200-253, fixed addresses for registered profiles"

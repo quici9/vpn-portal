@@ -1,0 +1,83 @@
+{% macro icon(name, cls="") -%}
+<svg class="icon {{ cls }}" aria-hidden="true"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{% macro breadth_badge(access) -%}
+{% set b = access.breadth() %}
+{% set icons = {"narrow": "shield-check", "wide": "network", "full": "shield-alert"} %}
+<span class="badge {{ b }}">{{ icon("zap" if access.everything else icons[b]) }}{{ access.label() }}</span>
+{%- endmacro %}
+
+{% macro target_row(row, error=None, policy=None) -%}
+<div class="target{% if error %} has-error{% endif %}" data-row>
+  <div class="t-addr">
+    <label class="field-label">Địa chỉ IP hoặc dải</label>
+    <input class="input mono{% if error %} invalid{% endif %}" name="t_addr" value="{{ row.address }}" placeholder="vd: {{ policy.example_address if policy else '192.168.1.26' }}" autocomplete="off" spellcheck="false">
+  </div>
+  <div class="t-proto">
+    <label class="field-label">Giao thức</label>
+    <select class="input" name="t_proto">
+      {% for value, label in [("tcp", "TCP"), ("udp", "UDP"), ("tcp+udp", "TCP + UDP"), ("all", "Mọi giao thức")] %}
+      <option value="{{ value }}" {% if (row.proto or "tcp") == value %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="t-ports">
+    <label class="field-label">Cổng</label>
+    <input class="input mono" name="t_ports" value="{{ row.ports }}" placeholder="mọi cổng" autocomplete="off" spellcheck="false" {% if row.proto == "all" %}disabled{% endif %}>
+  </div>
+  <div class="t-name">
+    <label class="field-label">Tên miền <span class="faint">(tuỳ chọn)</span></label>
+    <input class="input mono" name="t_name" value="{{ row.name }}" placeholder="vd: {{ policy.example_name if policy else 'dichvu.lan' }}" autocomplete="off" spellcheck="false">
+  </div>
+  <button type="button" class="icon-btn danger t-remove" data-remove aria-label="Bỏ dòng này" title="Bỏ dòng này">{{ icon("trash-2") }}</button>
+  {% if error %}<p class="error-text">{{ icon("triangle-alert", "sm") }}<span>{{ error }}</span></p>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro access_editor(state, policy) -%}
+{% if policy.presets %}
+<div class="label-row"><span class="field-label">Điền nhanh</span><span class="faint">điền xong vẫn sửa được</span></div>
+<div class="presets" role="group" aria-label="Điền nhanh">
+  {% set picons = ["globe", "terminal", "zap", "server", "layers"] %}
+  {% for p in policy.presets %}
+  <button type="button" class="preset" data-preset="{{ p.id }}" aria-pressed="{{ 'true' if state.preset == p.id else 'false' }}">
+    {{ icon("zap" if p.access.everything else ("globe" if loop.first else picons[loop.index0 % picons|length])) }}
+    <span><b>{{ p.title }}</b>{% if p.description %}<small>{{ p.description }}</small>{% endif %}</span>
+  </button>
+  {% endfor %}
+</div>
+{% endif %}
+<input type="hidden" name="preset" value="{{ state.preset or '' }}" data-preset-field>
+<div class="targets" data-targets {% if state.everything %}hidden{% endif %}>
+  {% for row in state.rows %}{{ target_row(row, state.errors.get(loop.index0), policy) }}{% endfor %}
+</div>
+<button type="button" class="btn ghost add-row" data-add {% if state.everything %}hidden{% endif %}>{{ icon("plus") }}Thêm địa chỉ</button>
+<template id="row-template">{{ target_row({"address": "", "proto": "tcp", "ports": "", "name": ""}, None, policy) }}</template>
+<div class="switches">
+  <label class="switch{% if not policy.allow_internet %} disabled{% endif %}">
+    <input type="checkbox" name="internet" value="1" data-internet {% if state.internet %}checked{% endif %} {% if not policy.allow_internet %}disabled{% endif %}>
+    <span class="track"></span>
+    <span><b>Internet qua VPN</b><small>Mọi truy cập Internet của máy đi qua máy chủ VPN.</small></span>
+  </label>
+  <label class="switch{% if not policy.allow_everything %} disabled{% endif %}">
+    <input type="checkbox" name="everything" value="1" data-everything {% if state.everything %}checked{% endif %} {% if not policy.allow_everything %}disabled{% endif %}>
+    <span class="track"></span>
+    <span><b>Toàn quyền</b><small>Mọi địa chỉ, mọi cổng. Chỉ dùng khi thật cần, thời hạn ngắn.</small></span>
+  </label>
+</div>
+{% if state.errors.get(-1) %}<p class="error-text" data-global-error>{{ icon("triangle-alert", "sm") }}<span>{{ state.errors.get(-1) }}</span></p>{% endif %}
+{%- endmacro %}
+
+{% macro preview(state, policy, title="Xem trước") -%}
+<h3>{{ title }}</h3>
+<div class="gauge" data-gauge data-breadth="{{ state.breadth }}">
+  <div class="gauge-bar"><i></i><i></i><i></i></div>
+  <div class="gauge-label"><b data-breadth-label>{{ state.breadth_label }}</b>
+    <span data-breadth-limit>{% if state.breadth != "none" %}dùng tối đa {{ state.max_label }}{% endif %}</span></div>
+</div>
+<span class="field-label">Vào được</span>
+<ul class="reach" data-reach>
+  {% for line in state.reach %}<li>{{ icon("circle-check", "sm") }}<span>{{ line }}</span></li>{% else %}<li class="blocked">{{ icon("info", "sm") }}<span>Chưa có địa chỉ nào.</span></li>{% endfor %}
+</ul>
+{%- endmacro %}

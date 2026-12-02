@@ -1,42 +1,68 @@
 {% extends "base.html" %}
-{% block title %}Cấp profile VPN{% endblock %}
+{% from "_macros.html" import icon, access_editor, preview %}
+{% block title %}Tạo kết nối VPN{% endblock %}
 {% block body %}
-<h1>Cấp profile VPN</h1>
-<p class="sub">Chọn mẫu quyền đúng với việc cần làm. Mẫu càng ít quyền thì dùng được càng lâu.</p>
-{% if locked %}<div class="banner">Hệ thống đang khóa khẩn cấp: tạm ngừng cấp profile mới.</div>{% endif %}
+<section class="hero">
+  <span class="eyebrow">{{ icon("sparkles", "sm") }}Cổng tự phục vụ</span>
+  <h1>Tạo kết nối <span class="gradient-text">VPN</span> của riêng bạn</h1>
+  <p>Chỉ mở đúng những gì bạn cần vào. Quyền càng hẹp, profile dùng được càng lâu.</p>
+</section>
 
-<form class="card" method="post" action="{{ url_for('create') }}">
+{% if locked %}
+<div class="lock-banner" role="alert">{{ icon("octagon-alert") }}<span>Hệ thống đang khóa khẩn cấp: tạm ngừng cấp profile mới.</span></div>
+{% endif %}
+
+<form method="post" action="{{ url_for('create') }}" class="builder" data-builder novalidate>
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <div class="field">
-    <label for="client_name">Tên profile</label>
-    <input type="text" id="client_name" name="client_name" required maxlength="64"
-           pattern="[A-Za-z0-9_\-]+" autocomplete="off" placeholder="vd: nguyenvana_laptop">
-    <p class="hint">Chữ, số, dấu gạch dưới và gạch ngang. Nên ghi tên người và thiết bị.</p>
-  </div>
-  <div class="field">
-    <label for="choice">Mẫu quyền và thời hạn</label>
-    <select id="choice" name="choice" required>
-      {% for t in catalog.templates.values() %}
-      <optgroup label="{{ t.title }}">
-        {% for h in t.durations %}
-        <option value="{{ t.id }}:{{ h }}" {% if t.id == catalog.default_template and loop.last %}selected{% endif %}>{{ t.title }} — {{ h|dur }}</option>
-        {% endfor %}
-      </optgroup>
-      {% endfor %}
-    </select>
-  </div>
-  <button class="full" type="submit" {% if locked %}disabled{% endif %}>Tạo profile</button>
-</form>
+  <div class="glass">
+    <section class="step">
+      <div class="step-head"><span class="step-num">1</span>
+        <div><h2>Đặt tên profile</h2><p>Ghi tên người và thiết bị để sau này dễ nhận ra.</p></div></div>
+      <div class="input-icon">{{ icon("user") }}
+        <input class="input{% if state.name_error %} invalid{% endif %}" id="client_name" name="client_name" value="{{ state.name }}"
+               required maxlength="64" pattern="[A-Za-z0-9_\-]+" autocomplete="off" spellcheck="false"
+               placeholder="vd: nguyenvana_laptop" aria-label="Tên profile">
+      </div>
+      {% if state.name_error %}<p class="error-text">{{ icon("triangle-alert", "sm") }}<span>{{ state.name_error }}</span></p>
+      {% else %}<p class="hint">Chữ không dấu, số, dấu gạch dưới hoặc gạch ngang.</p>{% endif %}
+    </section>
 
-<div class="card">
-  {% for t in catalog.templates.values() %}
-  <div class="tpl">
-    <b>{{ t.title }}</b>
-    {% if t.description %}<small>{{ t.description }}</small><br>{% endif %}
-    {% for r in t.rules %}<span class="tag {% if r.kind == 'any' %}full{% endif %}">{{ r.describe() }}</span>{% endfor %}
-    <span class="tag">tối đa {{ t.max_hours|dur }}</span>
-    {% if t.renewable %}<span class="tag">gia hạn được qua Telegram</span>{% endif %}
+    <section class="step">
+      <div class="step-head"><span class="step-num">2</span>
+        <div><h2>Bạn cần vào đâu?</h2><p>Mỗi dòng là một địa chỉ. Để trống ô Cổng là mở mọi cổng của địa chỉ đó.</p></div></div>
+      {{ access_editor(state, policy) }}
+    </section>
+
+    <section class="step">
+      <div class="step-head"><span class="step-num">3</span>
+        <div><h2>Dùng trong bao lâu?</h2><p>Hết hạn, profile tự thu hồi. Cần thêm thì gia hạn hoặc tạo mới.</p></div></div>
+      <div class="duration">
+        <input class="input mono{% if state.duration_error %} invalid{% endif %}" type="number" name="amount" min="1" max="99999" value="{{ state.amount }}" aria-label="Thời hạn" data-amount>
+        <div class="segmented" role="radiogroup" aria-label="Đơn vị">
+          <label><input type="radio" name="unit" value="h" {% if state.unit == "h" %}checked{% endif %} data-unit><span>giờ</span></label>
+          <label><input type="radio" name="unit" value="d" {% if state.unit == "d" %}checked{% endif %} data-unit><span>ngày</span></label>
+        </div>
+        <div class="chips" data-quick>
+          {% for h, label in [(8, "8 giờ"), (24, "1 ngày"), (168, "7 ngày"), (720, "30 ngày"), (2160, "90 ngày"), (8760, "1 năm")] %}
+          <button type="button" class="chip" data-hours="{{ h }}" aria-pressed="false">{{ label }}</button>
+          {% endfor %}
+        </div>
+      </div>
+      <p class="limit-note{% if state.duration_error %} over{% endif %}" data-limit-note>{{ icon("hourglass", "sm") }}<span>{{ state.duration_error or state.limit_note }}</span></p>
+    </section>
   </div>
-  {% endfor %}
-</div>
+
+  <aside class="aside">
+    <div class="glass accent-edge preview">
+      {{ preview(state, policy) }}
+      <dl class="facts">
+        <div><dt>Hết hạn</dt><dd data-expiry>{{ state.expiry_label }}</dd></div>
+        <div><dt>Internet</dt><dd data-inet>{{ "Qua VPN" if state.internet or state.everything else "Đường riêng của máy" }}</dd></div>
+      </dl>
+      <button class="btn primary lg block" type="submit" {% if locked %}disabled{% endif %}>{{ icon("key-round") }}Tạo profile</button>
+      <p class="cta-note">{{ icon("lock", "sm") }}<span>Mật khẩu và file cấu hình chỉ hiện <b>một lần</b>, ngay sau khi tạo.</span></p>
+    </div>
+  </aside>
+</form>
+<script type="application/json" id="policy-data">{{ policy_client|tojson }}</script>
 {% endblock %}

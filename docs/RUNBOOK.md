@@ -15,37 +15,57 @@ vụ). `sudo vpnportal help` liệt kê đủ. Mọi thao tác, từ trang web, 
 | `vpn-portal-dns` | dnsmasq chỉ trên `tun0`, chỉ trả lời tên trong `[names]` | `journalctl -u vpn-portal-dns` |
 
 Dữ liệu: sổ `/var/lib/vpn-portal/registry.db` (SQLite), file `.ovpn` chờ tải trong
-`/var/lib/vpn-portal/ovpn/`. Cấu hình: `/etc/vpn-portal/env`, `/etc/vpn-portal/templates.toml`.
+`/var/lib/vpn-portal/ovpn/`. Cấu hình: `/etc/vpn-portal/env`, `/etc/vpn-portal/policy.toml`.
 
 ## 2. Việc hằng ngày
 
 | Việc | Lệnh |
 |---|---|
 | Danh sách profile | `sudo vpnportal list` |
-| Cấp profile | `sudo vpnportal issue <tên> <mẫu> <thời hạn>` (vd `8h`, `30d`). In đường dẫn file và mật khẩu **một lần** |
+| Một profile: quyền, ngày, lịch sử | `sudo vpnportal show <tên>` |
+| Cấp profile | `sudo vpnportal issue <tên> <thời hạn> <quyền>...`. In đường dẫn file và mật khẩu **một lần** |
+| Đổi quyền | `sudo vpnportal set-access <tên> <quyền>...`: client nối lại trong vài giây với quyền mới |
+| Gia hạn | `sudo vpnportal renew <tên> <thời hạn>` (không áp dụng cho toàn quyền / Internet qua VPN) |
 | Thu hồi | `sudo vpnportal revoke <tên>`: client bị ngắt ngay và không kết nối lại được |
-| Gia hạn (mẫu cho phép) | `sudo vpnportal renew <tên> <thời hạn>` |
-| Đổi mẫu | `sudo vpnportal set-template <tên> <mẫu>`: client nối lại trong vài giây với quyền mới |
-| Đưa profile cũ vào sổ | `sudo vpnportal register <tên> <mẫu>` |
+| Đưa profile cũ vào sổ | `sudo vpnportal register <tên> <quyền>...` |
+| Miễn khóa khẩn cấp | `sudo vpnportal exempt <tên> on` (hoặc `off`) |
 | Đối soát | `sudo vpnportal reconcile` (báo), `--fix` (dọn) |
 
-Người dùng Telegram: `/getvpn [mẫu] [thời hạn]`, `/mau`, `/myvpn`, `/renew <tên>`,
-`/revoke <tên>` (chỉ với profile của chính họ). Nhắc hết hạn gửi trước `reminder_days` ngày.
+`<quyền>` là một hoặc nhiều đích, mỗi đích một đối số:
 
-## 3. Sửa mẫu quyền
+| Viết | Nghĩa |
+|---|---|
+| `"192.168.1.26 tcp/443 app.lan"` | một địa chỉ, TCP 443, kèm tên VPN trả lời |
+| `"192.168.1.10 tcp/22,80"`, `"192.168.1.5 udp/53"` | nhiều cổng; UDP |
+| `"192.168.1.0/24"` | cả dải, mọi cổng |
+| `192.168.1.26:443@app.lan` | cách viết ngắn (như trong bot) |
+| `preset:web-app` | một mẫu điền nhanh trong `policy.toml` |
+| `--internet`, `--everything` | Internet qua VPN; toàn quyền |
+
+`<thời hạn>`: `8h`, `30d`, hoặc số ngày. Tối đa theo độ rộng (mục 3).
+
+Người dùng Telegram: `/getvpn` (hướng dẫn), `/getvpn 30d 192.168.1.26:443@app.lan`,
+`/getvpn web-app`, `/myvpn`, `/renew <tên>`, `/revoke <tên>` (chỉ profile của chính họ). Nhắc
+hết hạn gửi trước `reminder_days` ngày.
+
+## 3. Sửa chính sách
 
 ```bash
-sudo nano /etc/vpn-portal/templates.toml
-sudo vpnportal check-templates     # kiểm tra; lỗi thì không áp dụng gì
-sudo vpnportal sync                # áp dụng: tường lửa, tệp ccd, DNS
+sudo nano /etc/vpn-portal/policy.toml
+sudo vpnportal check-policy      # kiểm tra; lỗi thì không áp dụng gì
+sudo vpnportal sync              # áp dụng: tường lửa, tệp ccd, DNS
 ```
 
-- Đổi `allow`: tường lửa áp dụng ngay. Route mới (mẫu không đẩy Internet qua VPN) có từ lần
-  kết nối sau của client; muốn ngay thì `set-template <tên> <cùng mẫu>` cho từng profile.
-- Xóa một mẫu: profile của mẫu đó rơi về mẫu mặc định (trang quản trị ghi rõ). Chuyển họ
-  sang mẫu khác bằng `set-template`.
-- Thêm tên nội bộ: thêm dòng vào `[names]` rồi `sync` (dnsmasq tự khởi động lại).
-- `default_template` không được là mẫu có `any`.
+- `scope.networks`: dải người dùng được mở. Thu hẹp dải không tự thu hồi profile đã cấp nằm
+  ngoài dải mới: xem `vpnportal list` và sửa từng cái bằng `set-access`.
+- `limits.*_days`: thời hạn tối đa theo độ rộng (hẹp: chỉ địa chỉ đơn có cổng cụ thể; rộng:
+  có dải mạng hoặc mở mọi cổng; rất rộng: Internet qua VPN hoặc toàn quyền). Áp dụng cho
+  profile cấp mới và lần gia hạn sau.
+- `[names]`: tên chính thức (vd `app.lan`). Tên ở đây không ai giành được cho địa chỉ
+  khác; tên người dùng tự đặt chỉ sống cùng profile của họ. Nên khai sẵn tên cho mọi dịch vụ
+  chung để không ai đặt trước.
+- `[default]`: quyền của client không có trong sổ (tạo tay). Nên để thật hẹp.
+- `[[presets]]`: các nút điền nhanh trên trang và trong bot.
 
 ## 4. Khóa khẩn cấp
 
@@ -54,13 +74,14 @@ sudo vpnportal lock      # hoặc nút "Khóa khẩn cấp" trên trang quản t
 sudo vpnportal unlock
 ```
 
-Khi khóa: không cấp profile mới (mọi mẫu); profile của mẫu không có `lock_exempt` bị chặn hết
-và bị ngắt kết nối, kể cả kết nối đang mở; mẫu `lock_exempt` vẫn chạy.
+Khi khóa: không cấp profile mới; mọi profile bị chặn hết và bị ngắt kết nối, kể cả kết nối đang
+mở, trừ profile được miễn khóa (`vpnportal exempt <tên> on`, hoặc nút trên trang chi tiết). Nên
+miễn khóa sẵn cho profile của người quản trị để còn vào xử lý sự cố.
 
 ## 5. Xử lý sự cố
 
 **Người dùng báo không vào được một địa chỉ.** Trang quản trị, mục "Bị tường lửa chặn": nếu
-đích nằm đó thì mẫu không cho phép (đúng thiết kế) hoặc cần thêm vào mẫu. Từ dòng lệnh:
+đích nằm đó thì profile không có quyền vào đó (đúng thiết kế), hoặc cần mở thêm ở trang chi tiết. Từ dòng lệnh:
 `journalctl -k --since -1h | grep vpnp-drop`.
 
 **Không kết nối được sau khi cấp.** `journalctl -u openvpn-server@server -n 50`: tìm tên
@@ -91,4 +112,4 @@ Sổ là thứ duy nhất không dựng lại được: `/var/lib/vpn-portal/reg
 sudo python3 -c "import sqlite3,datetime; sqlite3.connect('/var/lib/vpn-portal/registry.db').backup(sqlite3.connect(f'/root/registry-{datetime.date.today()}.db'))"
 ```
 
-Mất sổ: mọi profile thành "chưa có trong sổ" (mẫu mặc định); đưa lại bằng `register`.
+Mất sổ: mọi profile thành "chưa có trong sổ" (quyền mặc định); đưa lại bằng `register`.

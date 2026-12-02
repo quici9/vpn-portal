@@ -24,8 +24,11 @@ class Settings:
     mgmt_socket: Path = field(default_factory=lambda: _path(
         "OPENVPN_MGMT_SOCKET", "/var/run/openvpn/server.sock"))
     state_dir: Path = field(default_factory=lambda: _path("VPNP_STATE_DIR", "/var/lib/vpn-portal"))
-    templates_file: Path = field(default_factory=lambda: _path(
-        "VPNP_TEMPLATES", "/etc/vpn-portal/templates.toml"))
+    policy_file: Path = field(default_factory=lambda: _path(
+        "VPNP_POLICY", "/etc/vpn-portal/policy.toml"))
+    # templates of the first version; read once to give their profiles their own access
+    legacy_templates_file: Path = field(default_factory=lambda: _path(
+        "VPNP_LEGACY_TEMPLATES", "/etc/vpn-portal/templates.toml"))
     tun_iface: str = field(default_factory=lambda: os.environ.get("VPNP_TUN", "tun0"))
     vpn_network: ipaddress.IPv4Network = field(default_factory=lambda: ipaddress.IPv4Network(
         os.environ.get("VPNP_NETWORK", "10.8.0.0/24")))

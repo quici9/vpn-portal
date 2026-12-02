@@ -1,15 +1,32 @@
+{%- from "_macros.html" import icon -%}
 <!doctype html>
 <html lang="vi">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}VPN{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='portal.css') }}">
+<meta name="color-scheme" content="dark">
+<title>{% block title %}VPN Portal{% endblock %}</title>
+<link rel="stylesheet" href="{{ static('portal.css') }}">
+<script src="{{ static('portal.js') }}" defer></script>
 </head>
-<body>
-<main class="{% block main_class %}{% endblock %}">
+<body class="{% block body_class %}{% endblock %}">
+{% include "_icons.html" %}
+<div class="aurora" aria-hidden="true"><div class="grid"></div></div>
+<header class="topbar">
+  <a class="brand" href="{% block brand_href %}{{ url_for('index') }}{% endblock %}">
+    <span class="brand-mark">{{ icon("shield-check") }}</span>
+    <span>VPN Portal<small>{% block brand_sub %}Tự cấp kết nối VPN{% endblock %}</small></span>
+  </a>
+  <span class="spacer"></span>
+  {% block topbar_right %}
+  <span class="status-pill" data-status hidden><span class="dot"></span><span data-status-text>Đang kiểm tra máy chủ…</span></span>
+  {% endblock %}
+</header>
+<main class="page {% block page_class %}{% endblock %}">
 {% with messages = get_flashed_messages(with_categories=true) %}
-  {% for category, message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}
+  {% for category, message in messages %}
+  <div class="alert {{ category }}" role="status">{{ icon("circle-check" if category == "success" else "triangle-alert") }}<span>{{ message }}</span></div>
+  {% endfor %}
 {% endwith %}
 {% block body %}{% endblock %}
 </main>

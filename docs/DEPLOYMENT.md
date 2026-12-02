@@ -20,7 +20,7 @@
 | `/etc/openvpn/server/ccd/<tên>` | một tệp cho mỗi profile trong sổ (dòng đầu `# managed by vpn-portal`) | `rollback.sh` xóa |
 | systemd | `vpn-portal-{web,bot,sync,dns,tick}`, timer `vpn-portal-tick.timer`, drop-in cho `iptables-openvpn.service`; tắt `openvpn-web`, `openvpn-bot` | `rollback.sh` |
 | nginx | `alias` của `/static/` sang `/opt/vpn-portal/static/` | bản sao `<site>.before-vpn-portal-<giờ>` |
-| Mới | `/opt/vpn-portal` (mã, venv), `/etc/vpn-portal/{env,templates.toml}`, `/var/lib/vpn-portal` (sổ, file chờ tải), `/usr/local/sbin/vpnportal` | giữ lại |
+| Mới | `/opt/vpn-portal` (mã, venv), `/etc/vpn-portal/{env,policy.toml}`, `/var/lib/vpn-portal` (sổ, file chờ tải), `/usr/local/sbin/vpnportal` | giữ lại |
 
 Dải `10.8.0.2–199` dành cho profile trong sổ (địa chỉ cố định); `10.8.0.200–253` cho profile
 chưa có trong sổ. Khi đổi `server.conf`, OpenVPN khởi động lại: script đóng cổng VPN vài giây
@@ -33,7 +33,7 @@ Trên máy phát triển:
 ```bash
 git archive --format=tar.gz -o vpn-portal.tar.gz HEAD
 scp vpn-portal.tar.gz <máy chủ>:
-scp site/templates.toml <máy chủ>:templates.toml      # mẫu thật của đơn vị (không có trong repo)
+scp site/policy.toml <máy chủ>:policy.toml            # chính sách thật của đơn vị (không có trong repo)
 ```
 
 Trên máy chủ, **từ console hoặc mạng LAN** (không qua VPN: VPN sẽ khởi động lại):
@@ -41,7 +41,7 @@ Trên máy chủ, **từ console hoặc mạng LAN** (không qua VPN: VPN sẽ k
 ```bash
 mkdir -p ~/vpn-portal && tar -xzf vpn-portal.tar.gz -C ~/vpn-portal
 sudo install -d -m 750 /etc/vpn-portal
-sudo install -m 644 ~/templates.toml /etc/vpn-portal/templates.toml
+sudo install -m 644 ~/policy.toml /etc/vpn-portal/policy.toml
 sudo ~/vpn-portal/deploy/install.sh
 ```
 
@@ -60,21 +60,23 @@ Sau khi sửa: `sudo systemctl restart vpn-portal-web vpn-portal-bot`.
 
 ## 4. Đưa profile cũ vào sổ
 
-Profile tạo trước khi có sổ đang theo **mẫu mặc định** (mẫu hẹp). Xem danh sách:
+Profile tạo trước khi có sổ chỉ vào được quyền mặc định (`[default]` trong `policy.toml`).
+Xem danh sách:
 
 ```bash
 sudo vpnportal reconcile
 ```
 
-Dòng `unregistered-cert` là profile cũ còn hạn. Với từng profile **phát triển**:
+Dòng `unregistered-cert` là profile cũ còn hạn. Đưa từng cái vào sổ với đúng quyền:
 
 ```bash
-sudo vpnportal register <tên> dev
+sudo vpnportal register <tên> --everything                        # toàn quyền
+sudo vpnportal register <tên> "192.168.1.26 tcp/443 app.lan"   # chỉ một dịch vụ
 ```
 
-Client đang kết nối được ngắt và nối lại ngay với địa chỉ cố định và quyền của mẫu. Profile
-nào không còn dùng: `sudo vpnportal revoke <tên>`. Cũng làm được trên trang quản trị (mục
-Đối soát).
+Client đang kết nối được ngắt và nối lại ngay với địa chỉ cố định và quyền mới. Profile nào
+không còn dùng: `sudo vpnportal revoke <tên>`. Trên trang quản trị: mục Đối soát, nút "Đưa vào
+sổ" (đưa vào với quyền mặc định, rồi sửa quyền ở trang chi tiết).
 
 Xem lại rác (file `.ovpn` cũ nằm trong `/root`, `/home/*`; tệp ccd thừa; `ipp.txt`) rồi dọn:
 
@@ -89,8 +91,8 @@ sudo vpnportal reconcile --fix    # dọn; không đụng chứng chỉ còn h�
 |---|---|---|
 | Dịch vụ | `systemctl status vpn-portal-web vpn-portal-dns vpn-portal-tick.timer` | active |
 | Tường lửa | `sudo iptables -S FORWARD \| sed -n 2p` | `-A FORWARD -i tun+ -j VPNP-FWD` |
-| Trang web | mở `https://<máy chủ>/` | form có danh sách mẫu |
-| Một profile mẫu hẹp | tạo trên trang, kết nối từ máy ngoài | vào được đích của mẫu; nơi khác bị từ chối ngay |
+| Trang web | mở `https://<máy chủ>/` | form dựng profile, các nút điền nhanh |
+| Một profile hẹp | tạo trên trang, kết nối từ máy ngoài | vào được đúng đích đã chọn; nơi khác bị từ chối ngay |
 | DNS tách | từ client đó: `nslookup <tên trong [names]>` | địa chỉ nội bộ |
 
 ## 6. Cập nhật
@@ -98,6 +100,12 @@ sudo vpnportal reconcile --fix    # dọn; không đụng chứng chỉ còn h�
 Như mục 3 (giải nén bản mới rồi `sudo deploy/install.sh`). Script giữ `/etc/vpn-portal`, sổ,
 và không đổi `server.conf` lần nữa ("already done"). Chỉ `vpn-portal-web` và `vpn-portal-bot`
 khởi động lại; các phiên VPN không bị ngắt.
+
+**Nâng cấp từ bản đầu (mẫu quyền cố định, `templates.toml`).** Trước khi chạy `install.sh`,
+đặt `/etc/vpn-portal/policy.toml` (mục 3) và **giữ nguyên** `/etc/vpn-portal/templates.toml`.
+Lần `sync` đầu tiên đọc mẫu mà mỗi profile đang theo và chép quyền đó thành quyền riêng của
+profile (`allow = ["any"]` thành Toàn quyền; `lock_exempt` giữ nguyên), ghi `migrate` vào nhật
+ký. Kiểm tra: `sudo vpnportal list`. Sau đó có thể xoá `templates.toml`.
 
 ## 7. Quay lại bản cũ
 

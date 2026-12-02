@@ -1,0 +1,56 @@
+# VPN portal policy: an EXAMPLE. Installed as /etc/vpn-portal/policy.toml when that file
+# does not exist yet; write the real one for your network there. Users build their own
+# profiles (addresses, ports, protocol, names, duration); this file only sets the limits.
+# After editing: `vpnportal check-policy` then `vpnportal sync` (docs/RUNBOOK.md).
+
+# Telegram reminder this many days before a profile ends.
+reminder_days = 3
+# A .ovpn is deleted once downloaded; one never downloaded, after this many hours.
+ovpn_ttl_hours = 24
+
+[limits]
+max_targets = 20
+max_per_telegram_user = 5   # active profiles one Telegram account may hold        # lines per profile
+min_hours = 1
+# Longest life of a profile by how broad it is:
+narrow_days = 365       # only single addresses with given ports
+wide_days = 90          # a network range, or every port of an address
+full_days = 30          # Internet through the VPN, or full access
+
+[scope]
+# Destinations users may open: each address or range must lie inside one of these.
+networks = ["192.168.1.0/24"]
+allow_internet = true     # the "Internet qua VPN" switch
+allow_everything = true   # the "Toàn quyền" switch: every destination, every port
+# Names users give their addresses must end with one of these (answered by the VPN).
+domains = ["lan"]
+
+# Clients the register does not know (made by hand) may reach only this.
+[default]
+targets = ["192.168.1.26 tcp/443"]
+
+# Names the VPN resolver answers for every client.
+[names]
+"app.lan" = "192.168.1.26"
+
+# Quick fills on the page. They fill the form; users can still change everything.
+[[presets]]
+id = "web-app"
+title = "Trang web nội bộ"
+description = "https://app.lan"
+targets = ["192.168.1.26 tcp/443 app.lan"]
+duration = "180d"
+
+[[presets]]
+id = "ssh"
+title = "SSH một máy chủ"
+description = "Điền địa chỉ máy cần vào"
+targets = ["192.168.1.10 tcp/22"]
+duration = "30d"
+
+[[presets]]
+id = "full"
+title = "Toàn quyền"
+description = "Mọi địa chỉ, mọi cổng, Internet qua VPN"
+everything = true
+duration = "8h"

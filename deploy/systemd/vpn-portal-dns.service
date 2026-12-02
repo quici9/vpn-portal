@@ -1,5 +1,5 @@
 [Unit]
-Description=VPN portal: resolver for VPN clients (names of templates.toml [names] only)
+Description=VPN portal: resolver for VPN clients (names from policy.toml and from profiles only)
 After=openvpn-server@server.service vpn-portal-sync.service
 ConditionPathExists=/var/lib/vpn-portal/dnsmasq.conf
 

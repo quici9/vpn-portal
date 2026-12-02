@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon %}
 {% block title %}Liên kết đã hết hiệu lực{% endblock %}
+{% block page_class %}narrow{% endblock %}
 {% block body %}
-<h1>Liên kết đã hết hiệu lực</h1>
-<div class="card">
-  <p>File profile chỉ tải được một lần và chỉ trong thời hạn ngắn. Liên kết này đã được dùng hoặc đã quá hạn.</p>
-  <p>Nếu chưa nhận được file, hãy tạo profile mới.</p>
-</div>
-<p><a href="{{ url_for('index') }}">← Trang cấp profile</a></p>
+<section class="done">
+  <div class="done-mark">{{ icon("hourglass") }}</div>
+  <h1>Liên kết đã hết hiệu lực</h1>
+  <p class="muted section">File cấu hình chỉ tải được một lần, trong thời hạn ngắn. Liên kết này đã được dùng hoặc đã quá hạn.</p>
+  <p class="section"><a class="btn primary lg" href="{{ url_for('index') }}">{{ icon("plus") }}Tạo profile mới</a></p>
+</section>
 {% endblock %}

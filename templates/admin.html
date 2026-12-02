@@ -1,121 +1,133 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon, breadth_badge %}
 {% block title %}Quản trị VPN{% endblock %}
-{% block main_class %}wide{% endblock %}
+{% block brand_sub %}Quản trị{% endblock %}
+{% block brand_href %}{{ url_for('admin_dashboard') }}{% endblock %}
+{% block topbar_right %}{% include "_admin_top.html" %}{% endblock %}
 {% block body %}
-{% set csrf %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endset %}
-<div class="row">
-  <h1>Quản trị VPN</h1>
-  <span class="spacer"></span>
-  <form method="post" action="{{ url_for('admin_lock') }}">{{ csrf }}
-    {% if p.is_locked %}
-      <input type="hidden" name="on" value="0"><button class="ghost" type="submit">Mở khóa khẩn cấp</button>
+{% if locked %}<div class="lock-banner" role="alert">{{ icon("octagon-alert") }}<span>Đang khóa khẩn cấp: không cấp profile mới; chỉ profile miễn khóa còn vào được.</span></div>{% endif %}
+{% if not sessions_known %}<div class="alert warn">{{ icon("triangle-alert") }}<span>Không đọc được trạng thái kết nối: management socket của OpenVPN không trả lời.</span></div>{% endif %}
+
+<div class="kpis">
+  <div class="glass kpi"><div class="label">{{ icon("shield-check", "sm") }}Đang hiệu lực</div><div class="value">{{ clients|length }}</div>
+    <div class="note">{{ by_breadth.narrow }} hẹp · {{ by_breadth.wide }} rộng · {{ by_breadth.full }} rất rộng</div></div>
+  <div class="glass kpi live"><div class="label">{{ icon("activity", "sm") }}Đang kết nối</div><div class="value">{{ online|length }}</div>
+    <div class="note">{{ "trên " ~ clients|length ~ " profile" if sessions_known else "không rõ" }}</div></div>
+  <div class="glass kpi {% if expiring %}attention{% endif %}"><div class="label">{{ icon("hourglass", "sm") }}Hết hạn trong 3 ngày</div><div class="value">{{ expiring }}</div>
+    <div class="note">tự thu hồi khi hết hạn</div></div>
+  <div class="glass kpi {% if drops_total %}attention{% endif %}"><div class="label">{{ icon("ban", "sm") }}Bị chặn 24 giờ</div><div class="value">{{ drops_total }}</div>
+    <div class="note">lần thử vào nơi không được phép</div></div>
+</div>
+
+{% if findings %}
+<div class="alert warn section">{{ icon("brush-cleaning") }}<span><b>{{ findings|length }} mục cần đối soát</b>: xem phần Đối soát bên dưới.</span></div>
+{% endif %}
+
+<section class="section">
+  <div class="glass">
+    <div class="toolbar">
+      <div class="input-icon">{{ icon("search") }}<input class="input" type="search" placeholder="Tìm tên, IP, địa chỉ…" data-filter aria-label="Tìm profile"></div>
+      <div class="chips" role="group" aria-label="Lọc">
+        <button type="button" class="chip" aria-pressed="true" data-scope="all">Tất cả</button>
+        <button type="button" class="chip" aria-pressed="false" data-scope="online">Đang kết nối</button>
+        <button type="button" class="chip" aria-pressed="false" data-scope="narrow">Hẹp</button>
+        <button type="button" class="chip" aria-pressed="false" data-scope="wide">Rộng</button>
+        <button type="button" class="chip" aria-pressed="false" data-scope="full">Rất rộng</button>
+      </div>
+    </div>
+    {% if clients %}
+    <div class="table-wrap">
+    <table class="data" data-table>
+      <thead><tr><th>Profile</th><th>Quyền</th><th>IP VPN</th><th>Hết hạn</th><th class="num">Bị chặn 24h</th><th></th></tr></thead>
+      <tbody>
+      {% for c in clients %}
+      {% set a = c.access or default_access %}
+      {% set s = online.get(c.name) %}
+      <tr data-row-item data-breadth="{{ a.breadth() }}" data-online="{{ '1' if s else '0' }}"
+          data-text="{{ (c.name ~ ' ' ~ c.ip ~ ' ' ~ a.summary()|join(' '))|lower }}">
+        <td><div class="who"><span class="dot {% if s %}on pulse{% endif %}" title="{{ 'Đang kết nối' if s else 'Không kết nối' }}"></span>
+          <span><a href="{{ url_for('admin_profile', name=c.name) }}">{{ c.name }}</a>
+          <small>{% if s %}từ {{ s.real_address.split(':')[0] if ':' in s.real_address else s.real_address }}{% else %}{{ c.created_via }}{% if c.lock_exempt %} · miễn khóa{% endif %}{% endif %}</small></span></div></td>
+        <td><div class="access-cell">{{ breadth_badge(a) }}
+          {% set lines = a.summary() %}<span class="summary" title="{{ lines|join('\n') }}">{{ lines[0] }}{% if lines|length > 1 %} <span class="faint">+{{ lines|length - 1 }}</span>{% endif %}</span></div></td>
+        <td class="mono nowrap">{{ c.ip }}</td>
+        <td class="nowrap">{{ describe_expiry(c) }}<br><small class="faint">{{ c.expires_at|when }}</small></td>
+        <td class="num">{{ drops_by_client.get(c.id, 0) or "–" }}</td>
+        <td class="num"><a class="icon-btn" href="{{ url_for('admin_profile', name=c.name) }}" aria-label="Chi tiết {{ c.name }}" title="Chi tiết">{{ icon("chevron-right") }}</a></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="empty" data-no-match hidden>{{ icon("search") }}<b>Không có profile khớp bộ lọc</b>Thử từ khoá khác hoặc chọn «Tất cả».</div>
     {% else %}
-      <input type="hidden" name="on" value="1"><button class="danger" type="submit">Khóa khẩn cấp</button>
+    <div class="empty">{{ icon("shield") }}<b>Chưa có profile nào trong sổ</b>Profile tạo từ trang cấp hoặc bot sẽ hiện ở đây.</div>
     {% endif %}
-  </form>
-  <form method="post" action="{{ url_for('admin_logout') }}">{{ csrf }}<button class="ghost" type="submit">Đăng xuất</button></form>
-</div>
-{% if p.is_locked %}<div class="banner">Đang khóa khẩn cấp: không cấp profile mới; chỉ các mẫu miễn khóa còn hoạt động.</div>{% endif %}
-{% if not sessions_known %}<div class="banner">Không đọc được trạng thái kết nối (management socket của OpenVPN không trả lời).</div>{% endif %}
+  </div>
+</section>
 
-<h2>Profile đang hiệu lực ({{ clients|length }})</h2>
-<div class="card">
-<table>
-  <tr><th>Tên</th><th>Mẫu</th><th>IP VPN</th><th>Hết hạn</th><th>Cấp qua</th><th>Thao tác</th></tr>
-  {% for c in clients %}
-  {% set t = p.template_of(c) %}
-  {% set s = online.get(c.name) %}
-  <tr>
-    <td><span class="dot {% if s %}on{% endif %}"></span>{{ c.name }}
-      {% if s %}<br><small class="muted">từ {{ s.real_address }}, từ {{ s.connected_since|when }}</small>{% endif %}</td>
-    <td>{{ t.title }}{% if c.template not in p.catalog.templates %}<br><small class="kind">mẫu «{{ c.template }}» không còn: đang theo mặc định</small>{% endif %}</td>
-    <td><code>{{ c.ip }}</code></td>
-    <td>{{ c.expires_at|when }}<br><small class="muted">{{ describe_expiry(c) }}</small></td>
-    <td>{{ c.created_via }}<br><small class="muted">{{ c.created_from or '' }}</small></td>
-    <td>
-      <form method="post" action="{{ url_for('admin_template', name=c.name) }}">{{ csrf }}
-        <select name="template">{% for o in p.catalog.templates.values() %}<option value="{{ o.id }}" {% if o.id == c.template %}selected{% endif %}>{{ o.title }}</option>{% endfor %}</select>
-        <button class="small ghost" type="submit">Đổi mẫu</button>
-      </form>
-      {% if t.renewable %}
-      <form method="post" action="{{ url_for('admin_renew', name=c.name) }}">{{ csrf }}
-        <select name="hours">{% for h in t.durations %}<option value="{{ h }}">{{ h|dur }}</option>{% endfor %}</select>
-        <button class="small ghost" type="submit">Gia hạn</button>
-      </form>
-      {% endif %}
-      <form method="post" action="{{ url_for('admin_revoke', name=c.name) }}">{{ csrf }}
-        <button class="small danger" type="submit">Thu hồi</button>
-      </form>
-    </td>
-  </tr>
-  {% else %}
-  <tr><td colspan="6" class="muted">Chưa có profile nào trong sổ.</td></tr>
-  {% endfor %}
-</table>
-</div>
-
-<h2>Đối soát ({{ findings|length }})</h2>
-<div class="card">
-  <p class="muted">So sổ với máy chủ. Chứng chỉ chưa có trong sổ chỉ được báo: đưa vào sổ với đúng mẫu, hoặc thu hồi.
-  Các mục khác là rác, bấm «Dọn» để xóa.</p>
-  <table>
-    <tr><th>Loại</th><th>Đối tượng</th><th>Chi tiết</th><th></th></tr>
-    {% for f in findings %}
-    <tr>
-      <td class="kind">{{ f.kind }}</td><td><code>{{ f.subject }}</code></td><td>{{ f.detail }}</td>
-      <td>
-      {% if f.kind == 'unregistered-cert' %}
-        <form method="post" action="{{ url_for('admin_register', name=f.subject) }}">{{ csrf }}
-          <select name="template">{% for o in p.catalog.templates.values() %}<option value="{{ o.id }}">{{ o.title }}</option>{% endfor %}</select>
-          <button class="small ghost" type="submit">Đưa vào sổ</button>
-        </form>
-        <form method="post" action="{{ url_for('admin_revoke', name=f.subject) }}">{{ csrf }}
-          <button class="small danger" type="submit">Thu hồi</button>
-        </form>
-      {% endif %}
-      </td>
-    </tr>
+<section class="section two-col">
+  <div class="glass">
+    <div class="panel-head">{{ icon("brush-cleaning") }}<h3>Đối soát</h3><span class="spacer"></span>
+      {% if findings %}
+      <form method="post" action="{{ url_for('admin_reconcile') }}" data-confirm="Dọn mọi mục là rác? Chứng chỉ còn hạn chưa có trong sổ không bị đụng tới.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn sm" type="submit">{{ icon("brush-cleaning", "sm") }}Dọn rác</button>
+      </form>{% endif %}
+    </div>
+    {% if findings %}
+    <ul class="list">
+      {% for f in findings %}
+      <li><span class="grow"><span class="kind">{{ f.kind }}</span><br><code>{{ f.subject }}</code> <span class="faint">{{ f.detail }}</span></span>
+        {% if f.kind == "unregistered-cert" %}
+        <form method="post" action="{{ url_for('admin_register', name=f.subject) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn sm" type="submit">Đưa vào sổ</button>
+        </form>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
     {% else %}
-    <tr><td colspan="4" class="fixed">Sổ và máy chủ khớp nhau.</td></tr>
-    {% endfor %}
-  </table>
-  {% if findings %}
-  <form method="post" action="{{ url_for('admin_reconcile') }}">{{ csrf }}
-    <p><button type="submit">Dọn rác</button> <small class="muted">Không đụng tới chứng chỉ còn hạn chưa có trong sổ.</small></p>
-  </form>
-  {% endif %}
-</div>
+    <div class="empty">{{ icon("circle-check") }}<b>Sổ và máy chủ khớp nhau</b>Không có rác cần dọn.</div>
+    {% endif %}
+  </div>
 
-<h2>Bị tường lửa chặn, 24 giờ qua</h2>
-<div class="card">
-  <table>
-    <tr><th>Profile</th><th>Mẫu</th><th>Đích</th><th>Giao thức</th><th>Cổng</th><th>Số lần</th></tr>
-    {% for (who, tpl, dst, proto, port), n in drops %}
-    <tr><td>{{ who }}</td><td>{{ tpl }}</td><td><code>{{ dst }}</code></td><td>{{ proto }}</td><td>{{ port }}</td><td>{{ n }}</td></tr>
+  <div class="glass">
+    <div class="panel-head">{{ icon("ban") }}<h3>Bị chặn nhiều nhất, 24 giờ</h3></div>
+    {% if drops %}
+    <ul class="list">
+      {% for (who, dst, proto, port), n in drops %}
+      <li><span class="grow"><b>{{ who }}</b><br><code>{{ dst }}{% if port %}:{{ port }}{% endif %}</code> <span class="faint">{{ proto }}</span></span><span class="num">{{ n }}</span></li>
+      {% endfor %}
+    </ul>
+    <p class="hint panel-head">Một đích bị chặn nhiều lần thường là nhu cầu thật: mở thêm cho profile đó trong trang chi tiết.</p>
     {% else %}
-    <tr><td colspan="6" class="muted">Không có.</td></tr>
-    {% endfor %}
-  </table>
-  <p class="hint">Mỗi mẫu ghi tối đa 6 gói/phút. Một đích bị chặn nhiều lần thường là nhu cầu thật: cân nhắc thêm vào mẫu.</p>
-</div>
+    <div class="empty">{{ icon("shield-check") }}<b>Không có lần chặn nào</b>Mọi profile đang dùng đúng quyền của mình.</div>
+    {% endif %}
+  </div>
+</section>
 
-<h2>Đã kết thúc gần đây</h2>
-<div class="card">
-  <table>
-    <tr><th>Tên</th><th>Mẫu</th><th>Trạng thái</th><th>Lúc</th><th>Lý do</th></tr>
-    {% for c in ended %}
-    <tr><td>{{ c.name }}</td><td>{{ c.template }}</td><td>{{ c.state }}</td><td>{{ c.ended_at|when }}</td><td>{{ c.end_reason }}</td></tr>
-    {% else %}<tr><td colspan="5" class="muted">Không có.</td></tr>{% endfor %}
-  </table>
-</div>
-
-<h2>Nhật ký</h2>
-<div class="card">
-  <table>
-    <tr><th>Lúc (UTC)</th><th>Ai</th><th>Việc</th><th>Profile</th><th>Chi tiết</th></tr>
-    {% for a in audit %}
-    <tr><td>{{ a.ts }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td>{{ a.client or '' }}</td><td>{{ a.detail or '' }}</td></tr>
-    {% endfor %}
-  </table>
-</div>
+<section class="section">
+  <details class="glass fold">
+    <summary>{{ icon("chevron-right", "chev") }}{{ icon("history") }}Nhật ký <span class="faint">({{ audit|length }} việc gần nhất)</span></summary>
+    <ul class="timeline">
+      {% for a in audit %}
+      <li><time>{{ a.ts|replace("T", " ")|replace("Z", "") }}</time><span class="act">{{ a.action }}{% if a.client %} · <a href="{{ url_for('admin_profile', name=a.client) }}">{{ a.client }}</a>{% endif %}</span>
+        <span class="detail">{{ a.actor }}{% if a.detail %} — {{ a.detail }}{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+</section>
+{% if ended %}
+<section class="section">
+  <details class="glass fold">
+    <summary>{{ icon("chevron-right", "chev") }}{{ icon("circle-x") }}Đã kết thúc gần đây <span class="faint">({{ ended|length }})</span></summary>
+    <ul class="timeline">
+      {% for c in ended %}
+      <li><time>{{ c.ended_at|when }}</time><span class="act">{{ c.name }}</span><span class="detail">{{ "hết hạn" if c.state == "expired" else "thu hồi" }}{% if c.end_reason %} — {{ c.end_reason }}{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+</section>
+{% endif %}
 {% endblock %}

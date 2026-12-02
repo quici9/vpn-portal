@@ -1,0 +1,11 @@
+{% from "_macros.html" import icon %}
+<form method="post" action="{{ url_for('admin_lock') }}" data-confirm="{{ 'Mở khóa khẩn cấp?' if locked else 'Khóa khẩn cấp: chặn mọi profile (trừ profile miễn khóa), ngắt kết nối và ngừng cấp mới?' }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="on" value="{{ '0' if locked else '1' }}">
+  {% if locked %}<button class="btn" type="submit">{{ icon("lock-open") }}Mở khóa</button>
+  {% else %}<button class="btn danger" type="submit">{{ icon("octagon-alert") }}Khóa khẩn cấp</button>{% endif %}
+</form>
+<form method="post" action="{{ url_for('admin_logout') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn ghost" type="submit">{{ icon("log-out") }}Đăng xuất</button>
+</form>

@@ -1,0 +1,35 @@
+# Lab copy of the policy with the lab's addresses (lab/compose.yaml).
+reminder_days = 3
+ovpn_ttl_hours = 24
+
+[limits]
+max_targets = 20
+max_per_telegram_user = 5
+min_hours = 1
+narrow_days = 365
+wide_days = 90
+full_days = 30
+
+[scope]
+networks = ["172.30.43.0/24"]
+allow_internet = true
+allow_everything = true
+domains = ["lan"]
+
+[default]
+targets = ["172.30.43.26 tcp/443"]
+
+[names]
+"app.lan" = "172.30.43.26"
+
+[[presets]]
+id = "web-app"
+title = "Trang web nội bộ"
+targets = ["172.30.43.26 tcp/443 app.lan"]
+duration = "180d"
+
+[[presets]]
+id = "full"
+title = "Toàn quyền"
+everything = true
+duration = "8h"

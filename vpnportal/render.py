@@ -2,34 +2,46 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import tempfile
 from pathlib import Path
 
 from .config import Settings
+from .policy import Policy
 from .registry import Client
-from .templates import Catalog, Template
 
 CCD_MARK = "# managed by vpn-portal"
 
 
-def ccd(settings: Settings, catalog: Catalog, client: Client) -> str:
-    t: Template = catalog.templates.get(client.template, catalog.default)
-    lines = [f"{CCD_MARK}: {client.name} ({t.id})",
+def all_names(policy: Policy, clients: list[Client]) -> dict[str, ipaddress.IPv4Address]:
+    """Names the resolver answers: the policy's, then those profiles gave their addresses.
+    Conflicts are refused when a profile is issued, so the first one seen stands."""
+    names = dict(policy.names)
+    for c in clients:
+        for name, addr in (c.access.names() if c.access else {}).items():
+            names.setdefault(name, addr)
+    return names
+
+
+def ccd(settings: Settings, policy: Policy, client: Client, names: dict) -> str:
+    access = client.access or policy.default
+    lines = [f"{CCD_MARK}: {client.name} ({access.breadth()})",
              f"ifconfig-push {client.ip} {settings.vpn_network.netmask}"]
-    if not t.internet_via_vpn:
+    if not access.full_tunnel:
         # Internet stays on the user's own line; only the allowed networks go through.
         lines += ["push-remove redirect-gateway", "push-remove dhcp-option", "push-remove block-ipv6"]
-        for net in t.routes():
+        for net in access.routes():
             lines.append(f'push "route {net.network_address} {net.netmask}"')
-    if t.dns and catalog.names:
+    domains = policy.dns_domains(list(names))
+    if domains:
         # Split DNS (OpenVPN 2.6 clients): only these domains are asked through the VPN.
         lines.append(f'push "dns server 0 address {settings.gateway}"')
-        lines.append(f'push "dns server 0 resolve-domains {" ".join(catalog.dns_domains())}"')
+        lines.append(f'push "dns server 0 resolve-domains {" ".join(domains)}"')
     return "\n".join(lines) + "\n"
 
 
-def dnsmasq(settings: Settings, catalog: Catalog) -> str:
+def dnsmasq(settings: Settings, policy: Policy, names: dict) -> str:
     lines = [
         "# managed by vpn-portal: names for VPN clients, nothing else",
         f"interface={settings.tun_iface}",
@@ -41,9 +53,9 @@ def dnsmasq(settings: Settings, catalog: Catalog) -> str:
         "domain-needed",
         "bogus-priv",
     ]
-    for domain in catalog.dns_domains():
+    for domain in policy.dns_domains(list(names)):
         lines.append(f"local=/{domain}/")
-    for name, addr in sorted(catalog.names.items()):
+    for name, addr in sorted(names.items()):
         lines.append(f"host-record={name},{addr}")
     return "\n".join(lines) + "\n"
 

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, breadth_badge, access_editor, preview %}
+{% block title %}{{ client.name }} — Quản trị VPN{% endblock %}
+{% block brand_sub %}Quản trị{% endblock %}
+{% block brand_href %}{{ url_for('admin_dashboard') }}{% endblock %}
+{% block topbar_right %}{% include "_admin_top.html" %}{% endblock %}
+{% block body %}
+{% set a = client.access or default_access %}
+<a class="backlink" href="{{ url_for('admin_dashboard') }}">{{ icon("arrow-left", "sm") }}Tất cả profile</a>
+<div class="page-head">
+  <div>
+    <h1>{{ client.name }}</h1>
+    <p class="row-meta">{{ breadth_badge(a) }}
+      {% if session_ %}<span class="badge ok"><span class="dot on"></span>Đang kết nối từ {{ session_.real_address }}</span>
+      {% else %}<span class="badge">Không kết nối</span>{% endif %}
+      {% if client.lock_exempt %}<span class="badge">{{ icon("lock-open") }}Miễn khóa</span>{% endif %}</p>
+  </div>
+</div>
+
+<form method="post" action="{{ url_for('admin_access', name=client.name) }}" class="builder" data-builder data-mode="edit">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="glass">
+    <section class="step">
+      <div class="step-head"><span class="step-num">{{ icon("pencil", "sm") }}</span>
+        <div><h2>Quyền truy cập</h2><p>Lưu xong, máy đang kết nối được nối lại ngay để nhận quyền mới.</p></div></div>
+      {{ access_editor(state, policy) }}
+      <p class="section"><button class="btn primary" type="submit">{{ icon("check") }}Lưu quyền</button></p>
+    </section>
+  </div>
+  <aside class="aside side-stack">
+    <div class="glass preview">
+      {{ preview(state, policy, "Sau khi lưu") }}
+    </div>
+  </aside>
+</form>
+
+<section class="section two-col">
+  <div class="glass pad">
+    <div class="card-title">{{ icon("info") }}Thông tin</div>
+    <dl class="kv section">
+      <dt>IP VPN</dt><dd class="mono">{{ client.ip }}</dd>
+      <dt>Hết hạn</dt><dd>{{ client.expires_at|when }} <span class="faint">({{ describe_expiry(client) }})</span></dd>
+      <dt>Chứng chỉ hết hạn</dt><dd>{{ client.cert_expires|when }}</dd>
+      <dt>Tạo lúc</dt><dd>{{ client.created_at|when }}</dd>
+      <dt>Tạo qua</dt><dd>{{ client.created_via }} <span class="faint">{{ client.created_from or "" }}</span></dd>
+      {% if session_ %}<dt>Lưu lượng</dt><dd>↓ {{ (session_.bytes_out / 1048576)|round(1) }} MB · ↑ {{ (session_.bytes_in / 1048576)|round(1) }} MB</dd>{% endif %}
+    </dl>
+  </div>
+  <div class="side-stack">
+    <div class="glass pad">
+      <div class="card-title">{{ icon("calendar-clock") }}Gia hạn</div>
+      {% if a.breadth() == "full" %}
+      <p class="card-text">Profile toàn quyền không gia hạn được: tạo profile mới khi cần.</p>
+      {% else %}
+      <form class="inline-form section" method="post" action="{{ url_for('admin_renew', name=client.name) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <span class="muted">Từ bây giờ thêm</span>
+        <input class="input mono" type="number" name="amount" min="1" value="30" aria-label="Số lượng">
+        <select class="input" name="unit" aria-label="Đơn vị"><option value="d">ngày</option><option value="h">giờ</option></select>
+        <button class="btn" type="submit">Gia hạn</button>
+      </form>
+      <p class="hint">Tối đa {{ max_label }} với phạm vi này, và không quá ngày hết hạn của chứng chỉ.</p>
+      {% endif %}
+    </div>
+    <div class="glass pad">
+      <div class="card-title">{{ icon("lock-open") }}Khi khóa khẩn cấp</div>
+      <form class="inline-form section" method="post" action="{{ url_for('admin_exempt', name=client.name) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="on" value="{{ '0' if client.lock_exempt else '1' }}">
+        <span class="muted grow">{{ "Profile này vẫn vào được khi khóa." if client.lock_exempt else "Profile này bị chặn khi khóa." }}</span>
+        <button class="btn sm" type="submit">{{ "Bỏ miễn khóa" if client.lock_exempt else "Cho miễn khóa" }}</button>
+      </form>
+    </div>
+    <div class="glass pad danger-zone">
+      <div class="card-title">{{ icon("circle-x") }}Thu hồi</div>
+      <p class="card-text">Ngắt kết nối ngay, chứng chỉ bị thu hồi, không dùng lại được.</p>
+      <form class="section" method="post" action="{{ url_for('admin_revoke', name=client.name) }}" data-confirm="Thu hồi profile {{ client.name }}? Không hoàn tác được.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn danger" type="submit">{{ icon("trash-2") }}Thu hồi profile</button>
+      </form>
+    </div>
+  </div>
+</section>
+
+<section class="section two-col">
+  <div class="glass">
+    <div class="panel-head">{{ icon("ban") }}<h3>Bị chặn, 24 giờ</h3></div>
+    {% if drops %}
+    <ul class="list">{% for (dst, proto, port), n in drops %}
+      <li><span class="grow"><code>{{ dst }}{% if port %}:{{ port }}{% endif %}</code> <span class="faint">{{ proto }}</span></span><span class="num">{{ n }}</span></li>{% endfor %}</ul>
+    {% else %}<div class="empty">{{ icon("shield-check") }}<b>Không có</b>Profile này chưa thử vào nơi nào ngoài quyền.</div>{% endif %}
+  </div>
+  <div class="glass">
+    <div class="panel-head">{{ icon("history") }}<h3>Lịch sử</h3></div>
+    <ul class="timeline">{% for r in history %}
+      <li><time>{{ r.ts|replace("T", " ")|replace("Z", "") }}</time><span class="act">{{ r.action }}</span><span class="detail">{{ r.actor }}{% if r.detail %} — {{ r.detail }}{% endif %}</span></li>
+    {% endfor %}</ul>
+  </div>
+</section>
+<script type="application/json" id="policy-data">{{ policy_client|tojson }}</script>
+{% endblock %}

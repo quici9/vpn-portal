@@ -1,4 +1,4 @@
-"""iptables rules that hold every VPN client to its template.
+"""iptables rules that hold every VPN client to the access of its own profile.
 
 Layout (filter table, all chains ours, prefix VPNP-):
 
@@ -7,23 +7,24 @@ Layout (filter table, all chains ours, prefix VPNP-):
 
     VPNP-FWD / VPNP-IN:
         (IN only) DNS to the gateway   -> ACCEPT
-        -s <client ip>                 -> VPNP-T-<template>   one per registered client
-        -s <vpn network>               -> VPNP-T-<default>    unregistered clients
+        -s <client ip>                 -> VPNP-C<id>    one per registered profile
+        -s <vpn network>               -> VPNP-DEF      clients the register does not know
         anything else                  -> DROP
-    VPNP-T-<template>:
-        allowed destinations           -> ACCEPT
-        rate-limited LOG "vpnp-drop <template> "
-        REJECT (fails fast in the user's browser instead of hanging)
+    VPNP-C<id> / VPNP-DEF:
+        each target: address [+ protocol + ports], and ping to it  -> ACCEPT
+        Internet through the VPN       -> VPNP-INET (private ranges RETURN, the rest ACCEPT)
+        full access                    -> ACCEPT
+        rate-limited LOG "vpnp-drop c<id> " (or "def"), then REJECT (fails fast in the browser)
 
-There is no blanket "established -> ACCEPT": every packet from a client is judged by
-its template again, so a lock or a template change also stops connections that were
-already open. (Replies to the client come in on another interface and are not here.)
+There is no blanket "established -> ACCEPT": every packet from a client is judged again,
+so a lock or a change of access also stops connections that were already open. (Replies
+to the client come in on another interface and are not here.)
 
-OpenVPN (tun mode) drops packets whose source is not the address it gave the client,
-so matching on source address identifies the profile.
+OpenVPN (tun mode) drops packets whose source is not the address it gave the client, so
+matching on source address identifies the profile.
 
-Everything is written with one `iptables-restore --noflush`: declaring our chains
-flushes and refills them in one atomic step, and the other chains are left alone.
+Everything is written with one `iptables-restore --noflush`: declaring our chains flushes
+and refills them in one atomic step, and the other chains are left alone.
 """
 
 from __future__ import annotations
@@ -31,71 +32,95 @@ from __future__ import annotations
 import subprocess
 
 from .config import Settings
+from .policy import MAX_PORT_ITEMS, PRIVATE_NETS, Access, Policy, Target
 from .registry import Client
-from .templates import PRIVATE_NETS, Catalog, Rule, Template
 
 PREFIX = "VPNP-"
 FWD = "VPNP-FWD"
 INP = "VPNP-IN"
+DEF = "VPNP-DEF"
+INET = "VPNP-INET"
 
 
-def chain_for(template_id: str) -> str:
-    return f"{PREFIX}T-{template_id}"
+def chain_for(client: Client) -> str:
+    return f"{PREFIX}C{client.id}"
 
 
-def _rule_lines(chain: str, rule: Rule) -> list[str]:
-    if rule.kind == "any":
-        return [f"-A {chain} -j ACCEPT"]
-    proto = "" if rule.proto == "any" else f" -p {rule.proto}"
-    dest = f" -d {rule.dest}"
-    if not rule.ports:
-        return [f"-A {chain}{dest}{proto} -j ACCEPT"]
-    if len(rule.ports) == 1:
-        return [f"-A {chain}{dest}{proto} --dport {rule.ports[0]} -j ACCEPT"]
-    return [f"-A {chain}{dest}{proto} -m multiport --dports {','.join(rule.ports)} -j ACCEPT"]
+def log_tag(client: Client | None) -> str:
+    return f"c{client.id}" if client else "def"
 
 
-def _template_lines(t: Template, locked: bool) -> tuple[list[str], list[str]]:
-    """(chain declarations, rules) for one template."""
-    chain = chain_for(t.id)
-    decls = [f":{chain} - [0:0]"]
-    lines: list[str] = []
-    if not (locked and not t.lock_exempt):
-        for rule in t.rules:
-            if rule.kind == "internet":
-                inet = f"{PREFIX}I-{t.id}"
-                decls.append(f":{inet} - [0:0]")
-                lines += [f"-A {inet} -d {net} -j RETURN" for net in PRIVATE_NETS]
-                lines.append(f"-A {inet} -j ACCEPT")
-                lines.append(f"-A {chain} -j {inet}")
+def _port_groups(ports: tuple[str, ...]) -> list[list[str]]:
+    groups, cur, weight = [], [], 0
+    for p in ports:
+        w = 2 if ":" in p else 1
+        if cur and weight + w > MAX_PORT_ITEMS:
+            groups.append(cur)
+            cur, weight = [], 0
+        cur.append(p)
+        weight += w
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _target_lines(chain: str, t: Target) -> list[str]:
+    dest = f"-d {t.net}"
+    if t.proto == "all":
+        return [f"-A {chain} {dest} -j ACCEPT"]
+    lines = []
+    for proto in ("tcp", "udp"):
+        if proto not in t.proto.split("+"):
+            continue
+        if not t.ports:
+            lines.append(f"-A {chain} {dest} -p {proto} -j ACCEPT")
+            continue
+        for group in _port_groups(t.ports):
+            if len(group) == 1:
+                lines.append(f"-A {chain} {dest} -p {proto} --dport {group[0]} -j ACCEPT")
             else:
-                lines += _rule_lines(chain, rule)
-    prefix = f"vpnp-drop {t.id} "
-    lines.append(f'-A {chain} -m limit --limit 6/minute --limit-burst 20 -j LOG --log-prefix "{prefix}"')
+                lines.append(f"-A {chain} {dest} -p {proto} -m multiport --dports {','.join(group)} -j ACCEPT")
+    # ping, so users can tell "not reachable" from "port closed"
+    lines.append(f"-A {chain} {dest} -p icmp --icmp-type echo-request -j ACCEPT")
+    return lines
+
+
+def _access_lines(chain: str, access: Access, tag: str, blocked: bool) -> list[str]:
+    lines: list[str] = []
+    if not blocked:
+        if access.everything:
+            lines.append(f"-A {chain} -j ACCEPT")
+        else:
+            for t in access.targets:
+                lines += _target_lines(chain, t)
+            if access.internet:
+                lines.append(f"-A {chain} -j {INET}")
+    lines.append(f'-A {chain} -m limit --limit 6/minute --limit-burst 20 -j LOG --log-prefix "vpnp-drop {tag} "')
     lines.append(f"-A {chain} -j REJECT --reject-with icmp-admin-prohibited")
-    return decls, lines
+    return lines
 
 
-def render(settings: Settings, catalog: Catalog, clients: list[Client], locked: bool) -> str:
+def render(settings: Settings, policy: Policy, clients: list[Client], locked: bool) -> str:
     """The iptables-restore input for our chains."""
-    decls = [f":{FWD} - [0:0]", f":{INP} - [0:0]"]
-    rules: list[str] = []
-    for t in catalog.templates.values():
-        d, r = _template_lines(t, locked)
-        decls += d
-        rules += r
-    net = settings.vpn_network
-    gw = settings.gateway
-    for chain in (FWD, INP):
-        if chain == INP:
-            # the VPN resolver (names of [names]); answers nothing else
+    decls = [f":{FWD} - [0:0]", f":{INP} - [0:0]", f":{DEF} - [0:0]", f":{INET} - [0:0]"]
+    rules: list[str] = [f"-A {INET} -d {net} -j RETURN" for net in PRIVATE_NETS]
+    rules.append(f"-A {INET} -j ACCEPT")
+    rules += _access_lines(DEF, policy.default, log_tag(None), blocked=locked)
+    for c in clients:
+        chain = chain_for(c)
+        decls.append(f":{chain} - [0:0]")
+        rules += _access_lines(chain, c.access or policy.default, log_tag(c),
+                               blocked=locked and not c.lock_exempt)
+    net, gw = settings.vpn_network, settings.gateway
+    for parent in (FWD, INP):
+        if parent == INP:
+            # the VPN resolver (names only); answers nothing else
             rules.append(f"-A {INP} -s {net} -d {gw} -p udp --dport 53 -j ACCEPT")
             rules.append(f"-A {INP} -s {net} -d {gw} -p tcp --dport 53 -j ACCEPT")
         for c in clients:
-            template_id = c.template if c.template in catalog.templates else catalog.default_template
-            rules.append(f"-A {chain} -s {c.ip}/32 -j {chain_for(template_id)}")
-        rules.append(f"-A {chain} -s {net} -j {chain_for(catalog.default_template)}")
-        rules.append(f"-A {chain} -j DROP")
+            rules.append(f"-A {parent} -s {c.ip}/32 -j {chain_for(c)}")
+        rules.append(f"-A {parent} -s {net} -j {DEF}")
+        rules.append(f"-A {parent} -j DROP")
     return "*filter\n" + "\n".join(decls + rules) + "\nCOMMIT\n"
 
 
@@ -105,8 +130,7 @@ def _run(args: list[str], stdin: str | None = None) -> subprocess.CompletedProce
 
 def existing_chains() -> list[str]:
     out = _run(["iptables", "-S"]).stdout
-    return [line.split()[1] for line in out.splitlines()
-            if line.startswith(f"-N {PREFIX}")]
+    return [line.split()[1] for line in out.splitlines() if line.startswith(f"-N {PREFIX}")]
 
 
 def hooks_ok(settings: Settings) -> bool:
@@ -118,12 +142,11 @@ def hooks_ok(settings: Settings) -> bool:
     return True
 
 
-def apply(settings: Settings, catalog: Catalog, clients: list[Client], locked: bool) -> None:
-    text = render(settings, catalog, clients, locked)
+def apply(settings: Settings, policy: Policy, clients: list[Client], locked: bool) -> None:
+    text = render(settings, policy, clients, locked)
     res = _run(["iptables-restore", "--noflush"], stdin=text)
     if res.returncode != 0:
         raise RuntimeError(f"iptables-restore failed: {res.stderr.strip()}")
-    # our jumps first, exactly once
     for parent, chain in (("FORWARD", FWD), ("INPUT", INP)):
         spec = ["-i", "tun+", "-j", chain]
         while _run(["iptables", "-C", parent, *spec]).returncode == 0:
@@ -131,16 +154,11 @@ def apply(settings: Settings, catalog: Catalog, clients: list[Client], locked: b
         res = _run(["iptables", "-I", parent, "1", *spec])
         if res.returncode != 0:
             raise RuntimeError(f"iptables -I {parent} failed: {res.stderr.strip()}")
-    # chains of templates that no longer exist
-    wanted = {FWD, INP} | {chain_for(t) for t in catalog.templates} | {
-        f"{PREFIX}I-{t}" for t in catalog.templates}
+    # chains of profiles that ended (and of the earlier per-template layout)
+    wanted = {FWD, INP, DEF, INET} | {chain_for(c) for c in clients}
     for chain in existing_chains():
         if chain not in wanted:
             _run(["iptables", "-F", chain])
+    for chain in existing_chains():
+        if chain not in wanted:
             _run(["iptables", "-X", chain])
-
-
-def current(settings: Settings) -> str:
-    """Our chains as iptables -S prints them (for comparison in reconcile)."""
-    out = _run(["iptables", "-S"]).stdout
-    return "\n".join(l for l in out.splitlines() if f" {PREFIX}" in l or l.startswith(f"-N {PREFIX}"))

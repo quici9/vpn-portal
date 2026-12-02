@@ -1,36 +1,51 @@
 {% extends "base.html" %}
-{% block title %}Profile {{ issued.client.name }}{% endblock %}
+{% from "_macros.html" import icon, breadth_badge %}
+{% block title %}Profile {{ issued.client.name }} đã sẵn sàng{% endblock %}
+{% block page_class %}narrow{% endblock %}
 {% block body %}
-<h1>Đã tạo profile «{{ issued.client.name }}»</h1>
-<p class="sub">{{ template.title }} · hết hạn {{ issued.client.expires_at|when }}</p>
+{% set access = issued.client.access %}
+<section class="done">
+  <div class="done-mark">{{ icon("check") }}</div>
+  <h1>Profile «{{ issued.client.name }}» đã sẵn sàng</h1>
+  <div class="meta">{{ breadth_badge(access) }}<span>Hết hạn {{ issued.client.expires_at|when }}</span></div>
+</section>
 
-<div class="card">
-  <label>Mật khẩu của profile</label>
-  <div class="secret">{{ issued.password }}</div>
-  <p class="hint">Chỉ hiện <b>một lần</b> trên trang này. Chép lại ngay: phải nhập khi kết nối.</p>
-</div>
+<div class="stack">
+  <section class="glass secret-card accent-edge">
+    <div class="card-title">{{ icon("key-round") }}Mật khẩu kết nối<span class="once">{{ icon("eye", "sm") }}Chỉ hiện một lần</span></div>
+    <div class="secret-row">
+      <code class="secret" data-secret>{{ issued.password }}</code>
+      <button class="btn" type="button" data-copy="{{ issued.password }}">{{ icon("copy") }}<span data-copy-label>Chép</span></button>
+    </div>
+    <p class="card-text">Chép lại ngay: máy sẽ hỏi mật khẩu này khi kết nối. Đóng trang là không xem lại được.</p>
+  </section>
 
-<div class="card">
-  <p><a class="btn" href="{{ url_for('download', token=issued.token) }}">Tải file {{ issued.client.name }}.ovpn</a></p>
-  <p class="hint">Liên kết chỉ tải được <b>một lần</b> và hết hạn sau {{ ttl }} giờ. Sau khi tải, file bị xóa khỏi máy chủ:
-  mất file thì tạo profile mới.</p>
-</div>
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("file-down") }}File cấu hình<span class="once">{{ icon("timer", "sm") }}Tải được 1 lần, trong {{ ttl }} giờ</span></div>
+    <p class="card-text">Sau khi tải, file bị xoá khỏi máy chủ. Mất file thì tạo profile mới.</p>
+    <p class="secret-row"><a class="btn primary lg block" href="{{ url_for('download', token=issued.token) }}" data-download>{{ icon("download") }}Tải {{ issued.client.name }}.ovpn</a></p>
+  </section>
 
-<div class="card">
-  <label>Cách dùng</label>
-  <ol>
-    <li>Cài OpenVPN Connect (bản 3 trở lên) hoặc OpenVPN GUI (bản 2.6 trở lên).</li>
-    <li>Nhập file <code>.ovpn</code> vừa tải, kết nối, nhập mật khẩu ở trên.</li>
-    {% if not template.internet_via_vpn %}
-    <li>Internet của máy vẫn đi đường cũ; chỉ các địa chỉ dưới đây đi qua VPN.</li>
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("monitor-smartphone") }}Kết nối trong 3 bước</div>
+    <ol class="steps">
+      <li>{{ icon("download") }}<b>Cài ứng dụng</b><span>OpenVPN Connect 3 trở lên, hoặc OpenVPN GUI 2.6 trở lên.</span></li>
+      <li>{{ icon("file-down") }}<b>Nhập file</b><span>Mở file <code>.ovpn</code> vừa tải bằng ứng dụng.</span></li>
+      <li>{{ icon("power") }}<b>Kết nối</b><span>Bấm kết nối, nhập mật khẩu ở trên.</span></li>
+    </ol>
+  </section>
+
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("shield-check") }}Profile này vào được</div>
+    <ul class="reach">
+      {% for line in access.summary() %}<li>{{ icon("circle-check", "sm") }}<span>{{ line }}</span></li>{% endfor %}
+      {% if not access.everything %}<li class="blocked">{{ icon("ban", "sm") }}<span>Mọi nơi khác bị chặn{% if not access.internet %}; Internet vẫn đi đường riêng của máy{% endif %}.</span></li>{% endif %}
+    </ul>
+    {% if names %}
+    <p class="card-text">Mở bằng tên, không cần sửa tệp hosts:
+      {% for n in names %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
     {% endif %}
-    {% if template.dns and catalog.names %}
-    <li>Mở trực tiếp bằng tên:
-      {% for name in catalog.names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
-      Không cần sửa tệp hosts.</li>
-    {% endif %}
-  </ol>
-  {% for r in template.rules %}<span class="tag {% if r.kind == 'any' %}full{% endif %}">{{ r.describe() }}</span>{% endfor %}
+  </section>
 </div>
-<p><a href="{{ url_for('index') }}">← Tạo profile khác</a></p>
+<p class="section"><a class="backlink" href="{{ url_for('index') }}">{{ icon("arrow-left", "sm") }}Tạo profile khác</a></p>
 {% endblock %}

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Put the server back as it was before deploy/install.sh: old manager, old server.conf,
 # no portal firewall rules. The register (/var/lib/vpn-portal) and /etc/vpn-portal are
-# kept for a later attempt. Certificates issued meanwhile stay valid; profiles of
-# restricted templates then get full access again (as every profile had before).
+# kept for a later attempt. Certificates issued meanwhile stay valid, and every
+# profile then has full access again (as every profile had before).
 #
 #   sudo deploy/rollback.sh
 set -euo pipefail

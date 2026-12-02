@@ -1,5 +1,5 @@
-"""The register of profiles: the single record of what was issued, to whom, for how
-long, and everything made for it. SQLite, one file, owned by root.
+"""The register of profiles: the single record of what was issued, to whom, what it
+may reach, for how long, and everything made for it. SQLite, one file, owned by root.
 """
 
 from __future__ import annotations
@@ -9,6 +9,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .policy import Access
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS clients (
@@ -25,7 +27,10 @@ CREATE TABLE IF NOT EXISTS clients (
     tg_user_id    INTEGER,
     reminded_at   TEXT,
     ended_at      TEXT,
-    end_reason    TEXT
+    end_reason    TEXT,
+    access        TEXT,                   -- policy.Access as JSON (NULL: from a legacy template)
+    lock_exempt   INTEGER NOT NULL DEFAULT 0,
+    preset        TEXT                    -- quick fill it started from, for display only
 );
 CREATE UNIQUE INDEX IF NOT EXISTS clients_active_name ON clients(name) WHERE state = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS clients_active_ip ON clients(ip) WHERE state = 'active';
@@ -80,6 +85,9 @@ class Client:
     reminded_at: datetime | None
     ended_at: datetime | None
     end_reason: str | None
+    access: Access | None = None
+    lock_exempt: bool = False
+    preset: str | None = None
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Client":
@@ -93,6 +101,8 @@ class Client:
             created_from=r["created_from"], tg_user_id=r["tg_user_id"],
             reminded_at=opt(r["reminded_at"]), ended_at=opt(r["ended_at"]),
             end_reason=r["end_reason"],
+            access=Access.from_json(r["access"]) if r["access"] else None,
+            lock_exempt=bool(r["lock_exempt"]), preset=r["preset"],
         )
 
 
@@ -103,8 +113,22 @@ class Registry:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(SCHEMA)
+        self._migrate()
         path.chmod(0o600)
+
+    def _migrate(self) -> None:
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        exists = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='clients'").fetchone()
+        if exists and version < 2:
+            # version 1 (templates): add the per-profile access columns
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(clients)")}
+            for col, decl in (("access", "TEXT"), ("lock_exempt", "INTEGER NOT NULL DEFAULT 0"),
+                              ("preset", "TEXT")):
+                if col not in cols:
+                    self.db.execute(f"ALTER TABLE clients ADD COLUMN {col} {decl}")
+        self.db.executescript(SCHEMA)
+        self.db.execute("PRAGMA user_version = 2")
 
     def close(self) -> None:
         self.db.close()
@@ -139,14 +163,17 @@ class Registry:
                 return ip
         return None
 
-    def add(self, *, name: str, template: str, ip: ipaddress.IPv4Address, expires_at: datetime,
+    def add(self, *, name: str, access: Access, ip: ipaddress.IPv4Address, expires_at: datetime,
             cert_expires: datetime | None, created_via: str, created_from: str | None,
-            tg_user_id: int | None = None) -> Client:
+            tg_user_id: int | None = None, preset: str | None = None,
+            lock_exempt: bool = False) -> Client:
         cur = self.db.execute(
             "INSERT INTO clients (name, template, ip, state, created_at, expires_at, cert_expires,"
-            " created_via, created_from, tg_user_id) VALUES (?,?,?,'active',?,?,?,?,?,?)",
-            (name, template, str(ip), iso(now()), iso(expires_at),
-             iso(cert_expires) if cert_expires else None, created_via, created_from, tg_user_id))
+            " created_via, created_from, tg_user_id, access, lock_exempt, preset)"
+            " VALUES (?,?,?,'active',?,?,?,?,?,?,?,?,?)",
+            (name, access.breadth(), str(ip), iso(now()), iso(expires_at),
+             iso(cert_expires) if cert_expires else None, created_via, created_from, tg_user_id,
+             access.to_json(), int(lock_exempt), preset))
         return self.by_id(cur.lastrowid)
 
     def end(self, client_id: int, state: str, reason: str) -> None:
@@ -154,8 +181,23 @@ class Registry:
         self.db.execute("UPDATE clients SET state=?, ended_at=?, end_reason=? WHERE id=? AND state='active'",
                         (state, iso(now()), reason, client_id))
 
-    def set_template(self, client_id: int, template: str) -> None:
-        self.db.execute("UPDATE clients SET template=? WHERE id=?", (template, client_id))
+    def set_access(self, client_id: int, access: Access) -> None:
+        self.db.execute("UPDATE clients SET access=?, template=? WHERE id=?",
+                        (access.to_json(), access.breadth(), client_id))
+
+    def set_lock_exempt(self, client_id: int, exempt: bool) -> None:
+        self.db.execute("UPDATE clients SET lock_exempt=? WHERE id=?", (int(exempt), client_id))
+
+    def by_ids(self, ids: list[int]) -> dict[int, Client]:
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        rows = self.db.execute(f"SELECT * FROM clients WHERE id IN ({marks})", ids)
+        return {r["id"]: Client.from_row(r) for r in rows}
+
+    def audit_for(self, name: str, limit: int = 50) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM audit WHERE client=? ORDER BY id DESC LIMIT ?",
+                                    (name, limit)))
 
     def set_expiry(self, client_id: int, expires_at: datetime) -> None:
         self.db.execute("UPDATE clients SET expires_at=?, reminded_at=NULL WHERE id=?",
