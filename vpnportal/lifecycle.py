@@ -26,8 +26,34 @@ from .registry import Client, Registry, now
 
 log = logging.getLogger("vpnportal")
 
-NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# fullmatch only. A leading "-" would reach openvpn-install.sh as an option; "DEFAULT"
+# is the ccd file OpenVPN applies to every client without its own; "server"/"server_*"
+# are the server's own certificate names in easy-rsa. New names also start with a
+# letter or digit; names made earlier (or by hand) may start with "_" and must stay
+# manageable.
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+EXISTING_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+RESERVED = {"default", "server"}
 DNS_UNIT = "vpn-portal-dns.service"
+
+
+def is_reserved(name: str) -> bool:
+    low = (name or "").lower()
+    return low in RESERVED or low.startswith("server_")
+
+
+def hijacks_others(name: str) -> bool:
+    """ccd/DEFAULT is applied by OpenVPN to every client without a ccd file of its own."""
+    return name == "DEFAULT"
+
+
+def name_problem(name: str, existing: bool = False) -> str | None:
+    """Why a profile name cannot be used (existing=True: for a certificate already made), or None."""
+    if not (EXISTING_NAME if existing else NAME).fullmatch(name or ""):
+        return "Tên profile chỉ gồm chữ không dấu, số, dấu gạch dưới và gạch ngang (bắt đầu bằng chữ hoặc số), tối đa 64 ký tự."
+    if is_reserved(name):
+        return f"Tên «{name}» dành riêng cho hệ thống: chọn tên khác."
+    return None
 
 
 class PortalError(Exception):
@@ -62,6 +88,11 @@ class Portal:
         settings.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         settings.ovpn_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.reg = registry or Registry(settings.db_path)
+        # Rows from the template version are converted before anything reads them, so no
+        # process of this version (web, bot, timer) ever applies the default access to
+        # them in the meantime.
+        if self.reg.db.execute("SELECT 1 FROM clients WHERE state='active' AND access IS NULL LIMIT 1").fetchone():
+            self.migrate_legacy()
 
     # ------------------------------------------------------------------ helpers
     @contextmanager
@@ -83,6 +114,10 @@ class Portal:
     def names(self) -> dict:
         return render.all_names(self.policy, self.reg.active())
 
+    def _free_count(self) -> int:
+        used = {str(c.ip) for c in self.reg.active()}
+        return sum(1 for ip in self.s.static_addresses() if str(ip) not in used)
+
     def _free_ip(self):
         """A fixed address not in the register and not held by a live session."""
         live = {sess.virtual_address for sess in openvpn.sessions(self.s) or []}
@@ -91,9 +126,25 @@ class Portal:
     def _apply_firewall(self) -> None:
         firewall.apply(self.s, self.policy, self.reg.active(), self.is_locked)
 
+    def _ccd_writable(self, name: str) -> bool:
+        if is_reserved(name):
+            log.error("profile %s has a reserved name: no ccd file written", name)
+            return False
+        path = self.s.ccd_dir / name
+        try:
+            if render.CCD_MARK not in path.read_text():
+                log.error("ccd file %s was not written by the portal: left alone", path)
+                return False
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        return True
+
     def _write_ccd(self, client: Client) -> None:
-        render.write_atomic(self.s.ccd_dir / client.name,
-                            render.ccd(self.s, self.policy, client, self.names()))
+        if self._ccd_writable(client.name):
+            render.write_atomic(self.s.ccd_dir / client.name,
+                                render.ccd(self.s, self.policy, client, self.names()))
 
     def _remove_ccd(self, name: str) -> None:
         path = self.s.ccd_dir / name
@@ -107,7 +158,9 @@ class Portal:
         changed = render.write_atomic(self.s.dnsmasq_conf,
                                       render.dnsmasq(self.s, self.policy, self.names()))
         if changed:
-            subprocess.run(["systemctl", "try-restart", DNS_UNIT], capture_output=True, timeout=30)
+            # --no-block: sync itself runs inside a unit the resolver is ordered after;
+            # waiting here would stall until the timeout and stop sync before the firewall.
+            subprocess.run(["systemctl", "--no-block", "try-restart", DNS_UNIT], capture_output=True, timeout=30)
         return changed
 
     def _drop_downloads(self, client_id: int | None = None) -> None:
@@ -145,8 +198,9 @@ class Portal:
     # ------------------------------------------------------------------ issue
     def issue(self, *, name: str, access: Access, hours: int, actor: str, via: str,
               origin: str | None, tg_user_id: int | None = None, preset: str | None = None) -> Issued:
-        if not NAME.match(name or ""):
-            raise PortalError("Tên profile chỉ gồm chữ, số, dấu gạch dưới và gạch ngang, tối đa 64 ký tự.")
+        problem = name_problem(name)
+        if problem:
+            raise PortalError(problem)
         with self.locked():
             # Every profile is self-service, so during a lock nothing is issued at all;
             # lock_exempt only keeps profiles that already exist working.
@@ -156,32 +210,57 @@ class Portal:
             if tg_user_id is not None and len(self.reg.by_tg_user(tg_user_id)) >= self.policy.max_per_telegram_user:
                 raise PortalError(f"Bạn đã có {self.policy.max_per_telegram_user} profile đang hiệu lực: "
                                   "thu hồi bớt (/myvpn, /revoke) rồi tạo mới.")
-            if self.reg.by_name(name) or name in openvpn.valid_certs(self.s):
+            if via == "web" and origin and self.reg.recent_active_from(
+                    "web", origin, now() - timedelta(hours=24)) >= self.policy.max_per_address:
+                raise PortalError(f"Địa chỉ này đã tạo {self.policy.max_per_address} profile trong 24 giờ qua. "
+                                  "Thử lại sau, hoặc báo quản trị nếu thật sự cần thêm.")
+            try:
+                taken = name in openvpn.valid_certs(self.s)
+            except openvpn.PkiError as e:
+                log.error("issue %s: %s", name, e)
+                raise PortalError("Máy chủ VPN đang lỗi chỉ mục chứng chỉ: tạm ngừng cấp. Báo quản trị.") from e
+            if self.reg.by_name(name) or taken or not self._ccd_writable(name):
                 raise PortalError(f"Tên «{name}» đang được dùng. Chọn tên khác.")
             ip = self._free_ip()
             if ip is None:
                 raise PortalError("Hết địa chỉ VPN để cấp. Báo quản trị dọn profile cũ.")
+            if via in ("web", "bot") and self._free_count() <= self.policy.reserve_addresses:
+                # the last addresses are kept for the operators (command line, admin)
+                raise PortalError("Sắp hết địa chỉ VPN: tạm ngừng tự cấp. Báo quản trị dọn profile cũ.")
             expires = now() + timedelta(hours=hours)
             cert_days = self.cert_days(access, hours)
-            client = self.reg.add(name=name, access=access, ip=ip, expires_at=expires,
-                                  cert_expires=now() + timedelta(days=cert_days), created_via=via,
-                                  created_from=origin, tg_user_id=tg_user_id, preset=preset)
             token = secrets.token_urlsafe(24)
             path = self.s.ovpn_dir / f"{token}.ovpn"
             password = generate_password()
+            client = None
             try:
+                client = self.reg.add(name=name, access=access, ip=ip, expires_at=expires,
+                                      cert_expires=now() + timedelta(days=cert_days), created_via=via,
+                                      created_from=origin, tg_user_id=tg_user_id, preset=preset)
                 # rules, routes and names exist before the certificate can connect
                 self._write_ccd(client)
                 self._apply_firewall()
                 self._refresh_dns()
                 openvpn.add_client(self.s, name, cert_days, password, path)
+                cert = openvpn.valid_certs(self.s).get(name)
+                self.reg.set_serial(client.id, cert.serial if cert else None)
                 path.chmod(0o600)
                 self._patch_ovpn(path)
             except Exception as e:
                 log.error("issue %s failed: %s", name, e)
-                self.reg.end(client.id, "revoked", f"issue failed: {e}"[:300])
+                if client is not None:
+                    self.reg.end(client.id, "revoked", f"issue failed: {e}"[:300])
+                else:  # the row may exist even if reading it back failed
+                    self.reg.db.execute("UPDATE clients SET state='revoked', ended_at=?, end_reason=?"
+                                        " WHERE name=? AND state='active'",
+                                        (now().strftime("%Y-%m-%dT%H:%M:%SZ"), "issue failed", name))
                 self._remove_ccd(name)
                 path.unlink(missing_ok=True)
+                try:
+                    if name in openvpn.valid_certs(self.s):
+                        openvpn.revoke_client(self.s, name)
+                except Exception:  # noqa: BLE001 - reconcile finishes it (revoke-pending)
+                    pass
                 try:
                     self._apply_firewall()
                     self._refresh_dns()
@@ -240,6 +319,8 @@ class Portal:
 
     # ------------------------------------------------------------------ revoke / expire
     def revoke(self, name: str, *, actor: str, reason: str = "revoked", state: str = "revoked") -> None:
+        if not EXISTING_NAME.fullmatch(name or ""):
+            raise PortalError(f"Không có profile «{name[:64]}».")
         with self.locked():
             client = self.reg.by_name(name)
             if client is None:
@@ -251,9 +332,12 @@ class Portal:
                     self.reg.audit(actor, "revoke-unregistered", name, reason)
                     return
                 raise PortalError(f"Không có profile «{name}».")
-            self._end(client, actor=actor, state=state, reason=reason)
+            error = self._end(client, actor=actor, state=state, reason=reason)
+        if error:
+            raise PortalError(f"Đã gỡ «{name}» khỏi sổ và tường lửa, nhưng thu hồi chứng chỉ lỗi ({error}). "
+                              "Timer sẽ thử lại; xem nhật ký dịch vụ.")
 
-    def _end(self, client: Client, *, actor: str, state: str, reason: str) -> None:
+    def _end(self, client: Client, *, actor: str, state: str, reason: str) -> str | None:
         # HALT tells the client to stop (it does not retry), so it is sent before the
         # installer's own silent kill, which leaves a UDP client believing it is still
         # connected until ping-restart. The CRL then refuses any later attempt.
@@ -263,15 +347,16 @@ class Portal:
         self._refresh_dns()
         openvpn.kill(self.s, client.name, "HALT")
         error = None
-        if client.name in openvpn.valid_certs(self.s):
-            try:
+        try:
+            if client.name in openvpn.valid_certs(self.s):
                 openvpn.revoke_client(self.s, client.name)
-            except Exception as e:  # noqa: BLE001 - recorded, reconcile retries
-                error = str(e)[:300]
-                log.error("revoke %s: %s", client.name, e)
+        except Exception as e:  # noqa: BLE001 - recorded; reconcile retries (revoke-pending)
+            error = str(e)[:300]
+            log.error("revoke %s: %s", client.name, e)
         self._drop_downloads(client.id)
         self.reg.audit(actor, state if state == "expired" else "revoke", client.name,
                        reason + (f"; revoke failed: {error}" if error else ""))
+        return error
 
     def expire_due(self, actor: str = "timer") -> list[str]:
         done = []
@@ -279,7 +364,8 @@ class Portal:
             if c.expires_at <= now():
                 with self.locked():
                     fresh = self.reg.by_id(c.id)
-                    if fresh and fresh.state == "active":
+                    # renewed while this loop waited for the lock: leave it alone
+                    if fresh and fresh.state == "active" and fresh.expires_at <= now():
                         self._end(fresh, actor=actor, state="expired", reason="hết hạn")
                         done.append(c.name)
         return done
@@ -298,8 +384,11 @@ class Portal:
                 raise PortalError(msg)
             new_exp = now() + timedelta(hours=hours)
             if c.cert_expires and new_exp > c.cert_expires:
-                raise PortalError(f"Chứng chỉ của profile này hết hạn lúc {c.cert_expires:%Y-%m-%d %H:%M} UTC: "
-                                  "không gia hạn quá mốc đó được, hãy tạo profile mới.")
+                # as far as the certificate allows; beyond it a new profile is needed
+                new_exp = c.cert_expires
+                if new_exp <= c.expires_at:
+                    raise PortalError(f"Chứng chỉ của profile này hết hạn lúc {c.cert_expires:%d/%m/%Y %H:%M} UTC: "
+                                      "không gia hạn thêm được, hãy tạo profile mới.")
             self.reg.set_expiry(c.id, new_exp)
             self.reg.audit(actor, "renew", name, f"hours={hours} until={new_exp:%Y-%m-%d %H:%M}Z")
             return self.reg.by_id(c.id)
@@ -312,6 +401,8 @@ class Portal:
             if c is None:
                 raise PortalError(f"Không có profile «{name}».")
             self._check(access, None, exclude_id=c.id)
+            if not self._ccd_writable(name):
+                raise PortalError(f"Tệp ccd của «{name}» không do portal tạo: không đổi được quyền. Xem nhật ký.")
             old = self.access_of(c)
             self.reg.set_access(c.id, access)
             limit = now() + timedelta(hours=self.policy.max_hours(access))
@@ -337,10 +428,15 @@ class Portal:
 
     def register_existing(self, name: str, access: Access, *, actor: str) -> Client:
         """Put a certificate issued before the register under an access."""
+        problem = name_problem(name, existing=True)
+        if problem:
+            raise PortalError(problem)
         with self.locked():
             cert = openvpn.valid_certs(self.s).get(name)
             if cert is None:
                 raise PortalError(f"Không có chứng chỉ hợp lệ tên «{name}».")
+            if cert.serial in self.reg.ended_serials().get(name, set()):
+                raise PortalError(f"Profile «{name}» đã kết thúc và đang chờ thu hồi chứng chỉ: không đưa lại vào sổ được.")
             if self.reg.by_name(name):
                 raise PortalError(f"«{name}» đã có trong sổ.")
             self._check(access, None)
@@ -351,6 +447,7 @@ class Portal:
             expires = min(cert.not_after, now() + timedelta(hours=self.policy.max_hours(access)))
             c = self.reg.add(name=name, access=access, ip=ip, expires_at=expires,
                              cert_expires=cert.not_after, created_via="import", created_from=actor)
+            self.reg.set_serial(c.id, cert.serial)
             self._write_ccd(c)
             self._apply_firewall()
             self._refresh_dns()
@@ -358,18 +455,37 @@ class Portal:
             self.reg.audit(actor, "register", name, f"ip={ip} access={'; '.join(access.summary())}"[:500])
             return c
 
+    def _backfill_serials(self) -> None:
+        """Profiles registered before serials were kept get their certificate's serial, so a
+        failed revoke is retried for them too (reconcile revoke-pending)."""
+        missing = [c for c in self.reg.active() if not c.cert_serial]
+        if not missing:
+            return
+        try:
+            certs = openvpn.valid_certs(self.s)
+        except openvpn.PkiError:
+            return
+        for c in missing:
+            if c.name in certs:
+                self.reg.set_serial(c.id, certs[c.name].serial)
+
     def migrate_legacy(self, *, actor: str = "upgrade") -> list[str]:
         """Profiles registered under the earlier fixed templates get their own access,
         taken from the template they had (the templates file of that version)."""
         done = []
         with self.locked():
             for c in self.reg.active():
-                if c.access is not None:
+                # only rows from the template version; an unreadable access stays as it is
+                # (reconcile reports it) instead of being rewritten here
+                if c.access is not None or c.access_error is not None or not self.reg.raw_access_is_null(c.id):
                     continue
                 got = pol.access_from_legacy_template(self.s.legacy_templates_file, c.template)
                 access, exempt = got if got else (self.policy.default, False)
                 self.reg.set_access(c.id, access)
                 self.reg.set_lock_exempt(c.id, exempt)
+                limit = now() + timedelta(hours=self.policy.max_hours(access))
+                if c.expires_at > limit:
+                    self.reg.set_expiry(c.id, limit)
                 self.reg.audit(actor, "migrate", c.name,
                                f"template {c.template} -> {'; '.join(access.summary())}"[:500])
                 done.append(c.name)
@@ -394,9 +510,11 @@ class Portal:
         """Rewrite every derived file and rule from the register. Returns what changed."""
         changed = [f"migrated {n}" for n in self.migrate_legacy()]
         with self.locked():
+            self._backfill_serials()
             names = self.names()
             for c in self.reg.active():
-                if render.write_atomic(self.s.ccd_dir / c.name, render.ccd(self.s, self.policy, c, names)):
+                if self._ccd_writable(c.name) and render.write_atomic(
+                        self.s.ccd_dir / c.name, render.ccd(self.s, self.policy, c, names)):
                     changed.append(f"ccd {c.name}")
             if self._refresh_dns():
                 changed.append("dnsmasq.conf")
@@ -416,10 +534,29 @@ class Portal:
 
         with self.locked():
             at = now()
-            certs = openvpn.valid_certs(self.s)
+            try:
+                certs = openvpn.valid_certs(self.s)
+            except openvpn.PkiError as e:
+                # without the index nothing can be concluded: change nothing
+                return [Finding("pki-unreadable", str(self.s.index_file), f"không đọc được chỉ mục chứng chỉ: {e}")]
+            active = {c.name: c for c in self.reg.active()}
+            for name, c in active.items():
+                if hijacks_others(name):
+                    f = Finding("reserved-name", name, "profile tên DEFAULT: OpenVPN áp tệp ccd này cho mọi client "
+                                "không có tệp riêng; thu hồi")
+                    if fx("reserved-name"):
+                        self._end(c, actor=actor, state="revoked", reason="tên DEFAULT")
+                        f.fixed = True
+                    out.append(f)
+                elif is_reserved(name):
+                    out.append(Finding("reserved-name-report", name, "profile mang tên dành riêng cho hệ thống: "
+                                       "xem xét thu hồi và cấp lại với tên khác"))
             active = {c.name: c for c in self.reg.active()}
 
             for name, c in active.items():
+                if c.access_error:
+                    out.append(Finding("bad-access", name, f"quyền lưu trong sổ không đọc được, đang theo quyền "
+                                       f"mặc định: {c.access_error}"))
                 if name not in certs:
                     f = Finding("register-without-cert", name,
                                 "trong sổ còn hiệu lực nhưng chứng chỉ không còn (bị thu hồi ngoài hệ thống?)")
@@ -430,8 +567,22 @@ class Portal:
                         f.fixed = True
                     out.append(f)
 
+            ended = self.reg.ended_serials()
             for name, cert in certs.items():
                 if name in active:
+                    continue
+                if cert.serial in ended.get(name, set()):
+                    # we ended it, but revoking the certificate failed at the time
+                    f = Finding("revoke-pending", name, "profile đã kết thúc nhưng chứng chỉ chưa thu hồi được")
+                    if fx("revoke-pending"):
+                        try:
+                            openvpn.kill(self.s, name, "HALT")
+                            openvpn.revoke_client(self.s, name)
+                            f.fixed = True
+                            self.reg.audit(actor, "revoke-pending", name, f"serial {cert.serial}")
+                        except Exception as e:  # noqa: BLE001
+                            f.detail += f"; thu hồi lỗi: {e}"
+                    out.append(f)
                     continue
                 if cert.expired(at):
                     f = Finding("expired-cert", name, f"hết hạn {cert.not_after:%Y-%m-%d} nhưng chưa thu hồi")
@@ -439,6 +590,7 @@ class Portal:
                         try:
                             openvpn.revoke_client(self.s, name)
                             f.fixed = True
+                            self.reg.audit(actor, "revoke-expired-cert", name, f"serial {cert.serial}")
                         except Exception as e:  # noqa: BLE001
                             f.detail += f"; thu hồi lỗi: {e}"
                     out.append(f)
@@ -474,6 +626,14 @@ class Portal:
                         self.reg.delete_download(d["token"])
                         f.fixed = True
                     out.append(f)
+                    # a web profile whose file nobody took is of no use to anyone: free its address
+                    c = self.reg.by_id(d["client_id"])
+                    if not d["used_at"] and c and c.state == "active" and c.created_via == "web":
+                        g = Finding("never-downloaded", c.name, "profile web không ai tải file trong thời hạn tải")
+                        if fx("never-downloaded"):
+                            self._end(c, actor=actor, state="revoked", reason="không ai tải file")
+                            g.fixed = True
+                        out.append(g)
             for p in self.s.ovpn_dir.glob("*.ovpn"):
                 if str(p) not in known:
                     f = Finding("stray-ovpn", str(p), "file profile không có trong sổ")
@@ -554,8 +714,7 @@ def describe_expiry(c: Client) -> str:
 
 def name_from_telegram(user_id: int, username: str | None) -> str:
     base = re.sub(r"[^A-Za-z0-9_-]", "_", username or str(user_id))[:40]
-    stamp = now().strftime("%m%d%H%M")
-    return f"tg_{base}_{stamp}"[:64]
+    return f"tg_{base}_{now():%m%d}{secrets.token_hex(2)}"[:64]
 
 
 def parse_drop_line(line: str) -> dict | None:
@@ -583,6 +742,9 @@ def access_from_form(form, policy: Policy) -> tuple[Access, dict[int, str], list
     ports = form.getlist("t_ports")
     names = form.getlist("t_name")
     rows, targets, errors = [], [], {}
+    if form.get("everything") == "1":
+        # full access: the rows are hidden on the page and mean nothing; ignore them
+        addrs = []
     for i, addr in enumerate(addrs[: policy.max_targets + 5]):
         row = {"address": addr.strip(), "proto": (protos[i] if i < len(protos) else "").strip(),
                "ports": (ports[i] if i < len(ports) else "").strip(),

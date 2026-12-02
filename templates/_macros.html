@@ -24,7 +24,7 @@
   </div>
   <div class="t-ports">
     <label class="field-label">Cổng</label>
-    <input class="input mono" name="t_ports" value="{{ row.ports }}" placeholder="mọi cổng" autocomplete="off" spellcheck="false" {% if row.proto == "all" %}disabled{% endif %}>
+    <input class="input mono" name="t_ports" value="{{ row.ports if row.proto != 'all' else '' }}" placeholder="mọi cổng" autocomplete="off" spellcheck="false" {% if row.proto == "all" %}readonly aria-disabled="true"{% endif %}>
   </div>
   <div class="t-name">
     <label class="field-label">Tên miền <span class="faint">(tuỳ chọn)</span></label>

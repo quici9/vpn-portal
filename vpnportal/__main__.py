@@ -33,7 +33,9 @@ from . import config, firewall, notify, policy as pol
 from .lifecycle import Portal, PortalError, describe_expiry
 from .policy import AccessError, format_duration, parse_duration
 
-SAFE_FIXES = {"old-download", "firewall-hook", "ghost-session", "expired-cert", "register-without-cert"}
+# garbage by definition: the timer fixes these without review
+SAFE_FIXES = {"old-download", "firewall-hook", "ghost-session", "expired-cert", "register-without-cert",
+              "revoke-pending", "never-downloaded", "reserved-name"}
 
 
 def _actor() -> str:
@@ -73,16 +75,28 @@ def main(argv: list[str]) -> int:
     cmd, args = argv[0], argv[1:]
     s = config.load()
     if cmd == "check-policy":
-        p = pol.load(args[0] if args else s.policy_file)
+        try:
+            p = pol.load(args[0] if args else s.policy_file)
+        except (AccessError, OSError, ValueError) as e:  # tomllib errors are ValueError
+            print(f"invalid: {e}", file=sys.stderr)
+            return 1
         print("networks:", ", ".join(str(n) for n in p.networks),
               "| internet:", p.allow_internet, "| everything:", p.allow_everything)
         print("longest:", {k: format_duration(v * 24) for k, v in p.max_days.items()})
         print("default:", "; ".join(p.default.summary()))
         print("names:", ", ".join(f"{k}={v}" for k, v in p.names.items()) or "-")
+        print("upstream DNS:", ", ".join(str(a) for a in p.upstream_dns) or "- (only .lan names answered)")
+        for w in p.warnings:
+            print("warning:", w)
         for pr in p.presets:
             print(f"preset {pr.id:12} {pr.title} | {'; '.join(pr.access.summary())} | {format_duration(pr.hours)}")
         return 0
-    policy = pol.load(s.policy_file)
+    try:
+        # a broken edit falls back to the last good copy: expiry and the lock keep working
+        policy = pol.load_live(s.policy_file, s.state_dir)
+    except (AccessError, OSError, ValueError) as e:
+        print(f"error: policy: {e}", file=sys.stderr)
+        return 1
     p = Portal(s, policy)
     actor = _actor()
     try:

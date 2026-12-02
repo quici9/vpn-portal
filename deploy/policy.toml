@@ -9,8 +9,10 @@ reminder_days = 3
 ovpn_ttl_hours = 24
 
 [limits]
-max_targets = 20
-max_per_telegram_user = 5   # active profiles one Telegram account may hold        # lines per profile
+max_targets = 20            # lines per profile
+max_per_telegram_user = 5   # active profiles one Telegram account may hold
+max_per_address = 10        # profiles one client address may make from the page in 24 hours (still active)
+reserve_addresses = 20      # last VPN addresses kept for operators: the page and bot stop before them
 min_hours = 1
 # Longest life of a profile by how broad it is:
 narrow_days = 365       # only single addresses with given ports
@@ -24,6 +26,12 @@ allow_internet = true     # the "Internet qua VPN" switch
 allow_everything = true   # the "Toàn quyền" switch: every destination, every port
 # Names users give their addresses must end with one of these (answered by the VPN).
 domains = ["lan"]
+
+# The VPN resolver answers the .lan names itself. Other names are forwarded here, so a
+# client that does not do split DNS (or blocks DNS outside the tunnel, like OpenVPN GUI's
+# block-outside-dns) still resolves the Internet. Leave empty to answer .lan names only.
+[dns]
+upstream = []
 
 # Clients the register does not know (made by hand) may reach only this.
 [default]

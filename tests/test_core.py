@@ -60,12 +60,16 @@ def test_target_token(token, canon):
     ("192.168.1.1/24", "dải này viết là 192.168.1.0/24"),
     ("example.com", "không phải địa chỉ IP"),
     ("1.2.3.4 tcp/0", "ngoài 1–65535"),
-    ("1.2.3.4 tcp/x", "không hợp lệ"),
+    ("1.2.3.4 tcp/x", "không phải giao thức/cổng"),
+    ("192.168.1.26 tcp 443", "không phải tên miền"),          # a word that is neither: refused, not dropped
+    ("192.168.1.26 tcp/443 x.lan extra", "viết"),
+    ("192.168.1.26 all/443", "bỏ trống ô Cổng"),
     ("192.168.1.0/24 tcp/443 x.lan", "chỉ gắn được cho một địa chỉ"),
     ("0.0.0.0/0", "Toàn quyền"),
-    ("1.2.3.4 sctp/1", "Giao thức"),
+    ("1.2.3.4 sctp/1", "không phải giao thức/cổng"),
     ("1.2.3.4 tcp/1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16", "Tối đa 15"),
     ("1.2.3.4 tcp/443 bad_name.lan", "Tên miền"),
+    ("1.2.3.4 tcp/443 Ж.lan", "Tên miền"),
 ])
 def test_target_refused(text, msg):
     with pytest.raises(P.AccessError, match=msg):
@@ -142,8 +146,6 @@ BASE = {"scope": {"networks": ["192.168.1.0/24"]}, "default": {"targets": ["192.
     ({}, "scope.networks"),
     ({"scope": {"networks": ["192.168.1.0/24"]}}, "default"),
     ({**BASE, "limits": {"full_days": 100, "wide_days": 90}}, "full_days <= wide_days"),
-    ({**BASE, "presets": [{"id": "x", "targets": ["10.0.0.1 tcp/22"]}]}, "ngoài phạm vi"),
-    ({**BASE, "presets": [{"id": "x", "everything": True, "duration": "60d"}]}, "above the limit"),
     ({**BASE, "presets": [{"id": "Bad Id", "everything": True}]}, "bad id"),
     ({**BASE, "colour": 1}, "unknown keys"),
 ])
@@ -196,7 +198,7 @@ def test_registry_upgrades_a_version_1_database(settings):
     reg = Registry(settings.db_path)
     (c,) = reg.active()
     assert c.name == "dev1" and c.access is None and c.lock_exempt is False
-    assert reg.db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert reg.db.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_legacy_template_to_access(tmp_path):
@@ -258,7 +260,10 @@ def test_firewall_render(settings, policy):
         assert f"-A {parent} -s 10.8.0.2/32 -j {c0}" in lines
         i = lines.index(f"-A {parent} -s 10.8.0.0/24 -j VPNP-DEF")
         assert lines[i + 1] == f"-A {parent} -j DROP"
-    assert "-A VPNP-IN -s 10.8.0.0/24 -d 10.8.0.1 -p udp --dport 53 -j ACCEPT" in lines
+    # DNS to the resolver belongs to each profile's chain, not to the whole VPN network
+    assert f"-A {c0} -d 10.8.0.1 -p udp --dport 53 -j ACCEPT" in lines
+    assert "-A VPNP-DEF -d 10.8.0.1 -p udp --dport 53 -j ACCEPT" in lines
+    assert not [l for l in lines if l.startswith("-A VPNP-IN -s 10.8.0.0/24 -d 10.8.0.1")]
     assert "ESTABLISHED" not in text
     own = [l for l in lines if l.startswith(f"-A {c0} ")]
     assert f'"vpnp-drop c{cl[0].id} "' in own[-2] and own[-1].endswith("REJECT --reject-with icmp-admin-prohibited")
@@ -268,7 +273,7 @@ def test_firewall_tcp_udp_and_many_ports(settings, policy):
     ports = ",".join(str(p) for p in range(1000, 1013)) + ",2000-2010"
     (c,) = clients(settings, acc(f"192.168.1.7 tcp+udp/{ports}"))
     lines = firewall.render(settings, policy, [c], locked=False).splitlines()
-    mine = [l for l in lines if l.startswith(f"-A {firewall.chain_for(c)} ") and "dport" in l]
+    mine = [l for l in lines if l.startswith(f"-A {firewall.chain_for(c)} ") and "dport" in l and "-d 10.8.0.1 " not in l]
     # 15 items is the most one line may hold (parse_ports refuses more): one rule per protocol
     assert len(mine) == 2 and all("1012,2000:2010" in l for l in mine)
 
@@ -276,6 +281,7 @@ def test_firewall_tcp_udp_and_many_ports(settings, policy):
 def test_firewall_lock_keeps_exempt_only(settings, policy):
     cl = clients(settings, acc("192.168.1.26 tcp/443"), acc(everything=True), exempt=(1,))
     lines = firewall.render(settings, policy, cl, locked=True).splitlines()
+    # nothing at all for a locked profile, not even DNS (the resolver may forward upstream)
     assert not [l for l in lines if l.startswith(f"-A {firewall.chain_for(cl[0])} ") and "ACCEPT" in l]
     assert f"-A {firewall.chain_for(cl[1])} -j ACCEPT" in lines
     assert not [l for l in lines if l.startswith("-A VPNP-DEF ") and "ACCEPT" in l]
@@ -315,11 +321,15 @@ def test_access_from_form(policy):
     form = MultiDict([
         ("t_addr", "192.168.1.26"), ("t_proto", "tcp"), ("t_ports", "443"), ("t_name", "web.lan"),
         ("t_addr", ""), ("t_proto", "tcp"), ("t_ports", ""), ("t_name", ""),          # blank row: skipped
-        ("t_addr", "192.168.1.10"), ("t_proto", "all"), ("t_ports", "22"), ("t_name", ""),
+        ("t_addr", "192.168.1.10"), ("t_proto", "all"), ("t_ports", ""), ("t_name", ""),
     ])
     access, errors, rows = access_from_form(form, policy)
     assert errors == {} and len(rows) == 2
     assert [t.to_text() for t in access.targets] == ["192.168.1.26 tcp/443 web.lan", "192.168.1.10"]
+    # ports typed with "every protocol" are refused, not silently dropped
+    form = MultiDict([("t_addr", "192.168.1.10"), ("t_proto", "all"), ("t_ports", "22"), ("t_name", "")])
+    _, errors, _ = access_from_form(form, policy)
+    assert "bỏ trống ô Cổng" in errors[0]
 
 
 def test_access_from_form_errors_point_at_rows(policy):
@@ -457,3 +467,389 @@ def test_migrate_legacy_template(portal, settings, tmp_path):
     assert reg.by_name("d1").access.everything and reg.by_name("d1").lock_exempt
     assert reg.by_name("u1").access.targets[0].to_text() == "192.168.1.26 tcp/443"
     assert portal.migrate_legacy() == []   # once only
+
+
+# ---------------------------------------------------------------- review fixes
+@pytest.mark.parametrize("bad", ["x\n.lan", "a\nb.lan", "a b.lan", "x\t.lan", "x\r.lan", "ä.lan", "-x.lan", "x..lan"])
+def test_names_with_control_or_odd_characters_are_refused(bad):
+    with pytest.raises(P.AccessError):
+        P.normalize_name(bad)
+    with pytest.raises(P.AccessError):
+        P.make_target("192.168.1.26", "tcp", "443", bad)
+
+
+def test_profile_names(portal):
+    from vpnportal.lifecycle import name_problem
+    for ok_name in ("nguyenvana_laptop", "a", "A-1_b"):
+        assert name_problem(ok_name) is None
+    for bad in ("", "x\n", "-output", "--output", "_x", "DEFAULT", "default", "server", "Server_abc", "a" * 65, "a b", "ă"):
+        assert name_problem(bad), bad
+    from vpnportal.lifecycle import PortalError
+    with pytest.raises(PortalError, match="dành riêng"):
+        portal.issue(name="DEFAULT", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="1.2.3.4")
+    assert not (portal.s.ccd_dir / "DEFAULT").exists()
+
+
+def test_poisoned_row_does_not_take_the_register_down(settings):
+    reg = Registry(settings.db_path)
+    reg.add(name="good", access=acc("192.168.1.26 tcp/443"), ip=settings.static_addresses()[0], expires_at=now(),
+            cert_expires=None, created_via="cli", created_from="t")
+    reg.db.execute("INSERT INTO clients (name, template, ip, state, created_at, expires_at, created_via, access)"
+                   " VALUES ('bad','narrow','10.8.0.9','active','2026-12-01T00:00:00Z','2026-12-30T00:00:00Z','web',?)",
+                   ('{"targets": ["192.168.1.26 tcp/443 x\\n.lan"]}',))
+    rows = {c.name: c for c in reg.active()}
+    assert set(rows) == {"good", "bad"}
+    assert rows["bad"].access is None and rows["bad"].access_error
+
+
+def test_access_json_is_structured_and_reads_the_earlier_text_form():
+    a = acc("192.168.1.26 tcp/443 app.lan", "192.168.1.0/24")
+    import json
+    d = json.loads(a.to_json())
+    assert d["targets"][0] == {"net": "192.168.1.26/32", "proto": "tcp", "ports": ["443"], "name": "app.lan"}
+    assert P.Access.from_json(a.to_json()) == a
+    old = '{"targets": ["192.168.1.26 tcp/443 app.lan", "192.168.1.0/24"], "internet": false, "everything": false}'
+    assert P.Access.from_json(old) == a
+
+
+def test_many_ports_are_not_narrow():
+    assert acc("192.168.1.26 tcp/8000-8050").breadth() == "narrow"
+    assert acc("192.168.1.26 tcp/1-65535").breadth() == "wide"
+    assert acc("192.168.1.26 tcp/1000-1100").breadth() == "wide"
+
+
+def test_ports_accept_spaces_and_refuse_glued_numbers():
+    assert P.parse_ports("80 443") == ("80", "443")
+    assert P.parse_ports("80, 443 8000-8010") == ("80", "443", "8000:8010")
+
+
+def test_policy_sections_are_strict(policy):
+    base = {"scope": {"networks": ["192.168.1.0/24"]}, "default": {"targets": ["192.168.1.26 tcp/443"]}}
+    with pytest.raises(P.AccessError, match="unknown keys"):
+        P.parse({**base, "scope": {"networks": ["192.168.1.0/24"], "alow_internet": False}})
+    with pytest.raises(P.AccessError, match="true or false"):
+        P.parse({**base, "scope": {"networks": ["192.168.1.0/24"], "allow_everything": "false"}})
+    with pytest.raises(P.AccessError, match="unknown keys"):
+        P.parse({**base, "presets": [{"id": "x", "targets": ["192.168.1.26 tcp/443"], "duraton": "1d"}]})
+    # a limit lowered below a quick fill's duration shortens the fill, the policy still loads
+    p = P.parse({**base, "limits": {"narrow_days": 30, "wide_days": 30, "full_days": 30},
+                 "presets": [{"id": "x", "targets": ["192.168.1.26 tcp/443"], "duration": "180d"}]})
+    assert p.presets[0].hours == 30 * 24
+
+
+def test_full_tunnel_profiles_keep_the_servers_dns(settings, policy):
+    (full, inet) = clients(settings, acc(everything=True), acc("192.168.1.26 tcp/443", internet=True))
+    names = render.all_names(policy, [full, inet])
+    for c in (full, inet):
+        assert "dns server" not in render.ccd(settings, policy, c, names)
+
+
+def test_dnsmasq_forwards_to_upstream_when_listed(settings):
+    pol_ = P.parse({"scope": {"networks": ["192.168.1.0/24"]}, "default": {"targets": ["192.168.1.26 tcp/443"]},
+                    "dns": {"upstream": ["1.1.1.1", "1.0.0.1"]}, "names": {"app.lan": "192.168.1.26"}})
+    text = render.dnsmasq(settings, pol_, dict(pol_.names))
+    assert "server=1.1.1.1" in text and "server=1.0.0.1" in text and "local=/lan/" in text
+
+
+def test_form_with_an_all_protocol_row_keeps_rows_aligned(policy):
+    # the browser sends every row's ports field (readonly, not disabled)
+    form = MultiDict([("t_addr", "192.168.1.0/28"), ("t_proto", "all"), ("t_ports", ""), ("t_name", ""),
+                      ("t_addr", "192.168.1.10"), ("t_proto", "tcp"), ("t_ports", "22"), ("t_name", ""),
+                      ("t_addr", "192.168.1.26"), ("t_proto", "tcp"), ("t_ports", "443"), ("t_name", "app.lan")])
+    access, errors, _ = access_from_form(form, policy)
+    assert errors == {}
+    assert [t.to_text() for t in access.targets] == ["192.168.1.0/28", "192.168.1.10 tcp/22", "192.168.1.26 tcp/443 app.lan"]
+
+
+def test_form_full_access_ignores_hidden_rows(policy):
+    form = MultiDict([("t_addr", "nonsense"), ("t_proto", "tcp"), ("t_ports", "x"), ("t_name", ""), ("everything", "1")])
+    access, errors, _ = access_from_form(form, policy)
+    assert errors == {} and access.everything
+
+
+def test_renew_stops_at_the_certificate(portal):
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+    c = portal.reg.by_name("a")
+    portal.reg.db.execute("UPDATE clients SET cert_expires=? WHERE id=?",
+                          ((now() + timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%SZ"), c.id))
+    c = portal.renew("a", 365 * 24, actor="t")                 # what /renew without a duration asks for
+    assert 39 <= (c.expires_at - now()).days <= 40
+
+
+def test_expiry_leaves_a_profile_renewed_meanwhile(portal):
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+    c = portal.reg.by_name("a")
+    portal.reg.db.execute("UPDATE clients SET expires_at='2020-01-01T00:00:00Z' WHERE id=?", (c.id,))
+    stale = portal.reg.active()                        # what expire_due saw before taking the lock
+    portal.reg.set_expiry(c.id, now() + timedelta(days=5))   # renewed in between
+    from unittest import mock
+    with mock.patch.object(portal.reg, "active", return_value=stale):
+        assert portal.expire_due() == []
+    assert portal.reg.by_name("a").state == "active"
+
+
+def test_reconcile_finishes_a_failed_revoke(portal):
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+    c = portal.reg.by_name("a")
+    portal.reg.end(c.id, "revoked", "test")             # register says ended, certificate still valid
+    kinds = {f.kind: f for f in portal.reconcile(fix=True, only={"revoke-pending"})}
+    assert kinds["revoke-pending"].fixed and "a" not in portal.certs
+
+
+def test_unused_web_profile_is_freed_after_the_download_window(portal):
+    issued = portal.issue(name="w", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="1.2.3.4")
+    portal.reg.db.execute("UPDATE downloads SET expires_at='2020-01-01T00:00:00Z'")
+    found = {f.kind: f for f in portal.reconcile(fix=True, only={"old-download", "never-downloaded"})}
+    assert found["never-downloaded"].fixed and portal.reg.by_name("w") is None
+    assert not issued.path.exists()
+
+
+def test_web_profiles_per_address_are_capped(portal):
+    from vpnportal.lifecycle import PortalError
+    for i in range(10):
+        portal.issue(name=f"w{i}", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="9.9.9.9")
+    with pytest.raises(PortalError, match="10 profile"):
+        portal.issue(name="w10", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="9.9.9.9")
+    portal.issue(name="other", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="8.8.8.8")
+
+
+def test_issue_works_from_another_thread(portal):
+    """The bot hands the portal to asyncio.to_thread."""
+    import asyncio
+    issued = asyncio.run(asyncio.to_thread(portal.issue, name="th", access=acc("192.168.1.26 tcp/443"), hours=24,
+                                           actor="t", via="bot", origin="tg", tg_user_id=1))
+    assert issued.client.name == "th"
+
+
+def test_migration_keeps_the_template_id(portal, settings, tmp_path):
+    f = tmp_path / "templates.toml"
+    f.write_text('default_template = "web"\n[templates.web]\nallow = ["192.168.1.26 tcp/443"]\ndurations = ["30d"]\n')
+    object.__setattr__(settings, "legacy_templates_file", f)
+    portal.reg.db.execute("INSERT INTO clients (name, template, ip, state, created_at, expires_at, created_via)"
+                          " VALUES ('u1','web','10.8.0.50','active','2026-12-01T00:00:00Z','2026-12-30T00:00:00Z','import')")
+    portal.migrate_legacy()
+    row = portal.reg.db.execute("SELECT template FROM clients WHERE name='u1'").fetchone()
+    assert row[0] == "web"          # the version with templates still reads it if reinstalled
+
+
+# ---------------------------------------------------------------- second review round
+def test_bad_preset_is_left_out_with_a_warning():
+    p = P.parse({**BASE, "presets": [{"id": "x", "targets": ["10.0.0.1 tcp/22"]},
+                                     {"id": "y", "targets": ["192.168.1.26 tcp/443"]}]})
+    assert [x.id for x in p.presets] == ["y"] and "preset x left out" in p.warnings[0]
+    p = P.parse({**BASE, "scope": {"networks": ["192.168.1.0/24"], "allow_everything": False},
+                 "presets": [{"id": "full", "everything": True}]})
+    assert p.presets == () and p.warnings
+    p = P.parse({**BASE, "limits": {"min_hours": 24}, "presets": [{"id": "z", "targets": ["192.168.1.26 tcp/443"],
+                                                                   "duration": "8h"}]})
+    assert p.presets[0].hours == 24      # raised to the minimum, not refused later
+
+
+@pytest.mark.parametrize("bad", ["30dxyz", "2w", "1y", "6 months", "8h30m", "1000000", "7; rm -rf /"])
+def test_duration_must_match_entirely(bad):
+    with pytest.raises(P.AccessError):
+        P.parse_duration(bad)
+
+
+def test_ports_with_spaces_and_empty_lists():
+    assert P.parse_ports("8000 - 8100") == ("8000:8100",) == P.parse_ports("8000 -8100")
+    for bad in (",", " , ", ",,"):
+        with pytest.raises(P.AccessError):
+            P.parse_ports(bad)
+    for bad in ("192.168.1.26:", "192.168.1.26:@x.lan", "192.168.1.26:/udp"):
+        with pytest.raises(P.AccessError):
+            P.parse_target_token(bad)
+
+
+def test_ports_add_up_per_address_across_lines():
+    lines = [f"192.168.1.26 tcp/{a}-{a + 49}" for a in (1000, 2000, 3000)]    # 150 ports, 50 per line
+    assert acc(*lines).breadth() == "wide"
+    assert acc("192.168.1.26 tcp/1000-1049", "192.168.1.27 tcp/1000-1049").breadth() == "narrow"
+
+
+def test_full_tunnel_gets_the_resolver_only_when_it_forwards(settings):
+    with_up = P.parse({**BASE, "dns": {"upstream": ["1.1.1.1"]}, "names": {"app.lan": "192.168.1.26"}})
+    without = P.parse({**BASE, "names": {"app.lan": "192.168.1.26"}})
+    (c,) = clients(settings, acc(everything=True))
+    assert 'push "dns server 0 address 10.8.0.1"' in render.ccd(settings, with_up, c, {})
+    assert "resolve-domains" not in render.ccd(settings, with_up, c, {})
+    assert "dns server" not in render.ccd(settings, without, c, {})
+
+
+def test_load_live_keeps_the_last_good_policy(tmp_path):
+    f = tmp_path / "policy.toml"
+    f.write_text((ROOT / "deploy" / "policy.toml").read_text())
+    good = P.load_live(f, tmp_path / "state")
+    assert (tmp_path / "state" / "policy.last-good.toml").exists()
+    f.write_text(f.read_text() + "\n[scope2]\nx = 1\n")             # a broken edit
+    with pytest.raises(P.AccessError):
+        P.load(f)
+    assert P.load_live(f, tmp_path / "state") == good
+
+
+def test_revoke_pending_matches_the_certificate_serial(portal):
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+    assert portal.reg.by_name("a").cert_serial == "01"
+    portal.revoke("a", actor="t")
+    # someone makes "a" again by hand: a different certificate with the same name
+    portal.certs["a"] = openvpn.Cert("a", "V", now() + timedelta(days=30), "77")
+    found = {f.kind: f for f in portal.reconcile(fix=True, only={"revoke-pending"})}
+    assert "revoke-pending" not in found and "a" in portal.certs        # left alone
+    assert {f.kind for f in portal.reconcile(fix=False)} >= {"unregistered-cert"}
+
+
+def test_unreadable_pki_changes_nothing(portal, monkeypatch):
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+
+    def broken(s):
+        raise openvpn.PkiError("cannot read index.txt")
+    monkeypatch.setattr(openvpn, "valid_certs", broken)
+    found = portal.reconcile(fix=True)
+    assert [f.kind for f in found] == ["pki-unreadable"]
+    assert portal.reg.by_name("a").state == "active"
+
+
+def test_read_index_refuses_a_missing_file(tmp_path):
+    with pytest.raises(openvpn.PkiError):
+        openvpn.read_index(tmp_path / "missing.txt")
+
+
+def test_server_certificate_is_found_from_server_conf(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENVPN_SERVER_DIR", str(tmp_path))
+    (tmp_path / "server.conf").write_text("port 1189\ncert server_uDWL.crt\nkey server_uDWL.key\n")
+    (tmp_path / "easy-rsa" / "pki").mkdir(parents=True)
+    (tmp_path / "easy-rsa" / "pki" / "index.txt").write_text(
+        "V\t351229000000Z\t\t01\tunknown\t/CN=server_uDWL\n"
+        "V\t270101000000Z\t\t02\tunknown\t/CN=server_backup\n")
+    assert set(openvpn.valid_certs(Settings())) == {"server_backup"}   # a client cert, reported
+
+
+def test_reserved_name_rows_are_revoked_and_foreign_ccd_is_kept(portal):
+    reg = portal.reg
+    reg.db.execute("INSERT INTO clients (name, template, ip, state, created_at, expires_at, created_via, access)"
+                   " VALUES ('DEFAULT','narrow','10.8.0.40','active','2026-12-01T00:00:00Z','2030-01-01T00:00:00Z','web',?)",
+                   (acc(everything=True).to_json(),))
+    portal.s.ccd_dir.mkdir(parents=True, exist_ok=True)
+    (portal.s.ccd_dir / "DEFAULT").write_text("# written by the operator\npush-reset\n")
+    portal.sync()
+    assert (portal.s.ccd_dir / "DEFAULT").read_text().startswith("# written by the operator")
+    found = {f.kind: f for f in portal.reconcile(fix=True, only={"reserved-name"})}
+    assert found["reserved-name"].fixed and portal.reg.by_name("DEFAULT") is None
+    assert (portal.s.ccd_dir / "DEFAULT").exists()          # the operator's file is not removed
+
+
+def test_unreadable_access_is_not_rewritten_by_sync(portal, settings, tmp_path):
+    f = tmp_path / "templates.toml"
+    f.write_text('default_template = "dev"\n[templates.dev]\nallow = ["any"]\ndurations = ["7d"]\ninternet_via_vpn = true\n')
+    object.__setattr__(settings, "legacy_templates_file", f)
+    portal.reg.db.execute("INSERT INTO clients (name, template, ip, state, created_at, expires_at, created_via, access)"
+                          " VALUES ('x','dev','10.8.0.41','active','2026-12-01T00:00:00Z','2026-12-30T00:00:00Z','web','{bad json')")
+    portal.sync()
+    raw = portal.reg.db.execute("SELECT access FROM clients WHERE name='x'").fetchone()[0]
+    assert raw == "{bad json"
+    assert "bad-access" in {f.kind for f in portal.reconcile(fix=False)}
+
+
+def test_names_starting_with_underscore_stay_manageable(portal):
+    portal.certs["_old"] = openvpn.Cert("_old", "V", now() + timedelta(days=30), "05")
+    c = portal.register_existing("_old", acc("192.168.1.26 tcp/443"), actor="t")
+    assert c.name == "_old"
+    portal.revoke("_old", actor="t")
+    assert "_old" not in portal.certs
+    from vpnportal.lifecycle import PortalError, name_problem
+    assert name_problem("_new")                                   # but new names start with a letter or digit
+    with pytest.raises(PortalError):
+        portal.revoke("-x", actor="t")
+
+
+def test_per_address_cap_counts_one_day(portal):
+    from vpnportal.lifecycle import PortalError
+    for i in range(10):
+        portal.issue(name=f"w{i}", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="9.9.9.9")
+    with pytest.raises(PortalError, match="24 giờ"):
+        portal.issue(name="w10", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="9.9.9.9")
+    portal.reg.db.execute("UPDATE clients SET created_at='2020-01-01T00:00:00Z'")   # a day later
+    portal.issue(name="w11", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="9.9.9.9")
+
+
+def test_last_addresses_are_kept_for_operators(portal, monkeypatch):
+    from vpnportal.lifecycle import PortalError
+    monkeypatch.setattr(portal, "_free_count", lambda: 20)
+    with pytest.raises(PortalError, match="Sắp hết địa chỉ"):
+        portal.issue(name="w", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="1.1.1.1")
+    portal.issue(name="ops", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="cli")
+
+
+def test_failed_certificate_revoke_is_reported(portal, monkeypatch):
+    from vpnportal.lifecycle import PortalError
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+
+    def fail(s, name):
+        raise openvpn.InstallerError("gen-crl failed")
+    monkeypatch.setattr(openvpn, "revoke_client", fail)
+    with pytest.raises(PortalError, match="thu hồi chứng chỉ lỗi"):
+        portal.revoke("a", actor="t")
+    assert portal.reg.by_name("a") is None                         # out of the register and the firewall
+
+
+# ---------------------------------------------------------------- third review round
+def test_wrong_structure_is_an_error_and_falls_back(tmp_path):
+    bad = {**BASE, "presets": {"x": {"targets": ["192.168.1.26 tcp/443"]}}}   # a table, not a list
+    with pytest.raises(P.AccessError, match="wrong structure"):
+        P.parse(bad)
+    f = tmp_path / "policy.toml"
+    f.write_text((ROOT / "deploy" / "policy.toml").read_text())
+    good = P.load_live(f, tmp_path / "state")
+    f.write_text(f.read_text().replace("[[presets]]", "[presets.legacy]", 1))
+    assert P.load_live(f, tmp_path / "state") == good
+
+
+def test_legacy_conversion_never_widens(tmp_path):
+    f = tmp_path / "templates.toml"
+    f.write_text('default_template = "a"\n[templates.a]\nallow = ["192.168.1.26 tcp/443", "192.168.1.9 icmp"]\n'
+                 'durations = ["1d"]\ninternet_via_vpn = true\n'
+                 '[templates.b]\nallow = ["192.168.1.26 tcp/443", "internet"]\ndurations = ["1d"]\ninternet_via_vpn = true\n')
+    a, _ = P.access_from_legacy_template(f, "a")
+    assert [t.to_text() for t in a.targets] == ["192.168.1.26 tcp/443"] and not a.internet
+    b, _ = P.access_from_legacy_template(f, "b")
+    assert b.internet
+
+
+def test_portal_converts_template_rows_as_soon_as_it_opens(settings, policy, tmp_path, monkeypatch):
+    from vpnportal import lifecycle
+    monkeypatch.setattr(openvpn, "sessions", lambda s: [])
+    monkeypatch.setattr(openvpn, "valid_certs", lambda s: {"dev1": openvpn.Cert("dev1", "V", now() + timedelta(days=3650), "0A")})
+    monkeypatch.setattr(firewall, "apply", lambda *a, **k: None)
+    monkeypatch.setattr(lifecycle.Portal, "_refresh_dns", lambda self: False)
+    f = tmp_path / "templates.toml"
+    f.write_text('default_template = "dev"\n[templates.dev]\nallow = ["any"]\ndurations = ["7d"]\n'
+                 'internet_via_vpn = true\nlock_exempt = true\n')
+    object.__setattr__(settings, "legacy_templates_file", f)
+    reg = Registry(settings.db_path)
+    reg.db.execute("INSERT INTO clients (name, template, ip, state, created_at, expires_at, created_via)"
+                   " VALUES ('dev1','dev','10.8.0.2','active','2026-12-01T00:00:00Z','2036-12-01T00:00:00Z','import')")
+    p = lifecycle.Portal(settings, policy, reg)          # no sync: opening is enough
+    c = p.reg.by_name("dev1")
+    assert c.access.everything and c.lock_exempt
+    assert (c.expires_at - now()).days <= 30             # capped to the breadth, not the 10-year certificate
+    p.sync()
+    assert p.reg.by_name("dev1").cert_serial == "0A"     # so a failed revoke is retried for it too
+
+
+def test_only_default_is_revoked_automatically(portal):
+    for name, ip in (("DEFAULT", "10.8.0.40"), ("default", "10.8.0.41"), ("Server_x", "10.8.0.42")):
+        portal.reg.db.execute("INSERT INTO clients (name, template, ip, state, created_at, expires_at, created_via, access)"
+                              " VALUES (?, 'narrow', ?, 'active', '2026-12-01T00:00:00Z', '2030-01-01T00:00:00Z', 'web', ?)",
+                              (name, ip, acc("192.168.1.26 tcp/443").to_json()))
+    found = portal.reconcile(fix=True, only={"reserved-name"})
+    assert {f.subject for f in found if f.kind == "reserved-name" and f.fixed} == {"DEFAULT"}
+    assert {f.subject for f in found if f.kind == "reserved-name-report"} == {"default", "Server_x"}
+
+
+def test_a_foreign_ccd_file_blocks_the_name(portal):
+    from vpnportal.lifecycle import PortalError
+    portal.s.ccd_dir.mkdir(parents=True, exist_ok=True)
+    (portal.s.ccd_dir / "ops").write_text("# written by hand\nifconfig-push 10.8.0.250 255.255.255.0\n")
+    with pytest.raises(PortalError, match="đang được dùng"):
+        portal.issue(name="ops", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
+    assert "written by hand" in (portal.s.ccd_dir / "ops").read_text()

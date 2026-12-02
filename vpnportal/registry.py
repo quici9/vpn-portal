@@ -5,12 +5,15 @@ may reach, for how long, and everything made for it. SQLite, one file, owned by 
 from __future__ import annotations
 
 import ipaddress
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .policy import Access
+from .policy import Access, AccessError
+
+log = logging.getLogger("vpnportal")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS clients (
@@ -30,7 +33,8 @@ CREATE TABLE IF NOT EXISTS clients (
     end_reason    TEXT,
     access        TEXT,                   -- policy.Access as JSON (NULL: from a legacy template)
     lock_exempt   INTEGER NOT NULL DEFAULT 0,
-    preset        TEXT                    -- quick fill it started from, for display only
+    preset        TEXT,                   -- quick fill it started from, for display only
+    cert_serial   TEXT                    -- serial of the certificate issued or registered
 );
 CREATE UNIQUE INDEX IF NOT EXISTS clients_active_name ON clients(name) WHERE state = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS clients_active_ip ON clients(ip) WHERE state = 'active';
@@ -88,11 +92,22 @@ class Client:
     access: Access | None = None
     lock_exempt: bool = False
     preset: str | None = None
+    access_error: str | None = None   # stored access that could not be read: default applies
+    cert_serial: str | None = None
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Client":
         def opt(v):
             return parse_iso(v) if v else None
+        # One unreadable row must not take the whole register down: it falls back to the
+        # default access (the narrowest) and reconcile reports it.
+        access, error = None, None
+        if r["access"]:
+            try:
+                access = Access.from_json(r["access"])
+            except (AccessError, ValueError, KeyError, TypeError) as e:
+                error = str(e)[:200]
+                log.error("profile %s: unreadable access, default applies: %s", r["name"], error)
         return cls(
             id=r["id"], name=r["name"], template=r["template"],
             ip=ipaddress.IPv4Address(r["ip"]), state=r["state"],
@@ -101,15 +116,18 @@ class Client:
             created_from=r["created_from"], tg_user_id=r["tg_user_id"],
             reminded_at=opt(r["reminded_at"]), ended_at=opt(r["ended_at"]),
             end_reason=r["end_reason"],
-            access=Access.from_json(r["access"]) if r["access"] else None,
-            lock_exempt=bool(r["lock_exempt"]), preset=r["preset"],
+            access=access, access_error=error,
+            lock_exempt=bool(r["lock_exempt"]), preset=r["preset"], cert_serial=r["cert_serial"],
         )
 
 
 class Registry:
     def __init__(self, path: Path):
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
+        # One Portal per request or command; the bot hands it to a worker thread, so the
+        # connection must not be pinned to the thread that opened it. Writers serialise
+        # on the portal's lock file and on SQLite's own locking.
+        self.db = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -120,15 +138,15 @@ class Registry:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         exists = self.db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='clients'").fetchone()
-        if exists and version < 2:
-            # version 1 (templates): add the per-profile access columns
+        if exists and version < 3:
+            # 1 (templates) -> 2 (per-profile access) -> 3 (certificate serial)
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(clients)")}
             for col, decl in (("access", "TEXT"), ("lock_exempt", "INTEGER NOT NULL DEFAULT 0"),
-                              ("preset", "TEXT")):
+                              ("preset", "TEXT"), ("cert_serial", "TEXT")):
                 if col not in cols:
                     self.db.execute(f"ALTER TABLE clients ADD COLUMN {col} {decl}")
         self.db.executescript(SCHEMA)
-        self.db.execute("PRAGMA user_version = 2")
+        self.db.execute("PRAGMA user_version = 3")
 
     def close(self) -> None:
         self.db.close()
@@ -182,8 +200,30 @@ class Registry:
                         (state, iso(now()), reason, client_id))
 
     def set_access(self, client_id: int, access: Access) -> None:
-        self.db.execute("UPDATE clients SET access=?, template=? WHERE id=?",
-                        (access.to_json(), access.breadth(), client_id))
+        # "template" keeps the template a migrated profile came from, so the version
+        # that used templates still reads the register correctly if it is reinstalled.
+        self.db.execute("UPDATE clients SET access=? WHERE id=?", (access.to_json(), client_id))
+
+    def set_serial(self, client_id: int, serial: str | None) -> None:
+        self.db.execute("UPDATE clients SET cert_serial=? WHERE id=?", (serial, client_id))
+
+    def ended_serials(self) -> dict[str, set[str]]:
+        """For names with no active row: serials of the certificates their ended rows had."""
+        out: dict[str, set[str]] = {}
+        rows = self.db.execute(
+            "SELECT name, cert_serial FROM clients WHERE cert_serial IS NOT NULL AND name IN"
+            " (SELECT name FROM clients GROUP BY name HAVING SUM(state='active') = 0)")
+        for name, serial in rows:
+            out.setdefault(name, set()).add(serial)
+        return out
+
+    def recent_active_from(self, via: str, origin: str, since: datetime) -> int:
+        return self.db.execute(
+            "SELECT count(*) FROM clients WHERE state='active' AND created_via=? AND created_from=? AND created_at>=?",
+            (via, origin, iso(since))).fetchone()[0]
+
+    def raw_access_is_null(self, client_id: int) -> bool:
+        return self.db.execute("SELECT access IS NULL FROM clients WHERE id=?", (client_id,)).fetchone()[0] == 1
 
     def set_lock_exempt(self, client_id: int, exempt: bool) -> None:
         self.db.execute("UPDATE clients SET lock_exempt=? WHERE id=?", (int(exempt), client_id))

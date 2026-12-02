@@ -57,7 +57,13 @@ def test_preset_prefills_the_form(web):
 def test_create_refuses_with_errors_next_to_the_rows(web):
     token = csrf(web)
     r = web.post("/create", data=form(token, client_name="nguyen van a"))
-    assert r.status_code == 422 and "Tên chỉ gồm chữ không dấu" in r.get_data(as_text=True)
+    assert r.status_code == 422 and "Tên profile chỉ gồm chữ không dấu" in r.get_data(as_text=True)
+    r = web.post("/create", data=form(token, client_name="DEFAULT"))
+    assert r.status_code == 422 and "dành riêng" in r.get_data(as_text=True)
+    r = web.post("/create", data=form(token, amount="999999999999"))
+    assert r.status_code == 422 and "tối đa" in r.get_data(as_text=True)     # not a 500
+    r = web.post("/create", data=form(token, t_name="x\n.lan"))
+    assert r.status_code == 422 and "Tên miền" in r.get_data(as_text=True)
     r = web.post("/create", data=form(token, t_addr="10.0.0.9"))
     html = r.get_data(as_text=True)
     assert r.status_code == 422 and "ngoài phạm vi" in html and 'value="10.0.0.9"' in html  # value kept
@@ -116,7 +122,15 @@ def test_bot_parses_requests(monkeypatch):
     assert preset == "web-app" and hours == 180 * 24 and access.targets[0].name == "app.lan"
     access, hours, _ = bot.parse_request(["toanquyen"], pol)
     assert access.everything and hours == 30 * 24       # default: 30 days, capped by the breadth
-    access, _, _ = bot.parse_request(["192.168.1.5:53/udp", "internet", "7"], pol)
-    assert access.internet and access.targets[0].proto == "udp"
+    access, hours, _ = bot.parse_request(["192.168.1.5:53/udp", "internet", "7d"], pol)
+    assert access.internet and access.targets[0].proto == "udp" and hours == 168
+    with pytest.raises(P.AccessError, match="kèm đơn vị"):        # "22" is not 22 days
+        bot.parse_request(["192.168.1.10", "22"], pol)
+    with pytest.raises(P.AccessError):                            # "all" is not full access
+        bot.parse_request(["192.168.1.26", "all"], pol)
+    access, hours, preset = bot.parse_request(["web-app", "7d"], pol)   # typed duration wins
+    assert preset == "web-app" and hours == 168
+    access, hours, _ = bot.parse_request(["web-app", "toanquyen"], pol)  # capped by the final breadth
+    assert access.everything and hours == 30 * 24
     with pytest.raises(P.AccessError):
         bot.parse_request(["example.com"], pol)

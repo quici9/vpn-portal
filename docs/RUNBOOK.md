@@ -31,6 +31,17 @@ Dữ liệu: sổ `/var/lib/vpn-portal/registry.db` (SQLite), file `.ovpn` chờ
 | Miễn khóa khẩn cấp | `sudo vpnportal exempt <tên> on` (hoặc `off`) |
 | Đối soát | `sudo vpnportal reconcile` (báo), `--fix` (dọn) |
 
+Timer tự dọn (không cần duyệt): file đã tải hoặc quá hạn tải, profile web không ai tải file
+trong thời hạn tải (`never-downloaded`, trả lại địa chỉ), chứng chỉ do portal cấp của profile
+đã kết thúc mà lần thu hồi trước bị lỗi (`revoke-pending`, so đúng số serial: chứng chỉ tạo
+tay trùng tên không bị đụng tới), profile mang tên dành riêng như `DEFAULT` (`reserved-name`),
+chứng chỉ hết hạn chưa thu hồi, profile trong sổ mà chứng chỉ đã mất (`register-without-cert`),
+phiên của chứng chỉ không còn hiệu lực, vị trí luật tường lửa.
+Còn lại chờ người quản trị (`reconcile --fix`). Dòng `pki-unreadable`: không đọc được chỉ mục
+chứng chỉ của easy-rsa, đối soát dừng hẳn và không thay đổi gì.
+Dòng `bad-access`: quyền lưu trong sổ không đọc được, profile đang theo quyền mặc định; sửa
+bằng `set-access`.
+
 `<quyền>` là một hoặc nhiều đích, mỗi đích một đối số:
 
 | Viết | Nghĩa |
@@ -52,9 +63,14 @@ hết hạn gửi trước `reminder_days` ngày.
 
 ```bash
 sudo nano /etc/vpn-portal/policy.toml
-sudo vpnportal check-policy      # kiểm tra; lỗi thì không áp dụng gì
+sudo vpnportal check-policy      # kiểm tra, in cảnh báo (mẫu điền nhanh bị bỏ hoặc rút ngắn)
 sudo vpnportal sync              # áp dụng: tường lửa, tệp ccd, DNS
 ```
+
+Trang web, bot và timer đọc tệp mỗi lần dùng. Nếu một lần sửa làm tệp hỏng, chúng chạy tiếp
+với bản tốt gần nhất (`/var/lib/vpn-portal/policy.last-good.toml`) và ghi lỗi vào nhật ký dịch
+vụ: sửa lại tệp rồi `check-policy`. Mẫu điền nhanh không còn hợp với giới hạn mới thì bị bỏ
+qua hoặc rút ngắn thời hạn, kèm cảnh báo, chứ không làm hỏng cả tệp.
 
 - `scope.networks`: dải người dùng được mở. Thu hẹp dải không tự thu hồi profile đã cấp nằm
   ngoài dải mới: xem `vpnportal list` và sửa từng cái bằng `set-access`.
@@ -65,6 +81,19 @@ sudo vpnportal sync              # áp dụng: tường lửa, tệp ccd, DNS
   khác; tên người dùng tự đặt chỉ sống cùng profile của họ. Nên khai sẵn tên cho mọi dịch vụ
   chung để không ai đặt trước.
 - `[default]`: quyền của client không có trong sổ (tạo tay). Nên để thật hẹp.
+- `[dns] upstream`: DNS mà resolver của VPN chuyển tiếp các tên không phải `.lan`. Nên đặt
+  giống DNS `server.conf` đẩy cho client (vd `1.1.1.1`, `1.0.0.1`): client không hỗ trợ DNS
+  tách, hoặc chặn DNS ngoài đường hầm (`block-outside-dns` của OpenVPN GUI), vẫn phân giải
+  được Internet. Profile đi Internet qua VPN: khi có `upstream`, resolver của VPN là DNS duy
+  nhất của nó (trả lời `.lan`, chuyển tiếp phần còn lại); khi không có, nó giữ DNS mà
+  `server.conf` đẩy và không phân giải được tên `.lan`.
+- `limits.max_per_telegram_user`: số profile đang hiệu lực tối đa của một tài khoản Telegram.
+  `limits.max_per_address`: số profile (còn hiệu lực) một địa chỉ đã tạo từ trang web trong 24 giờ
+  qua; quá thì địa chỉ đó phải chờ.
+  `limits.reserve_addresses`: số địa chỉ VPN cuối cùng giữ lại cho người quản trị (dòng lệnh):
+  khi chỉ còn chừng đó, trang web và bot ngừng tự cấp.
+- Hẹp/rộng: số cổng được cộng theo từng địa chỉ trên mọi dòng; quá 100 cổng trên một địa chỉ
+  thì là "rộng".
 - `[[presets]]`: các nút điền nhanh trên trang và trong bot.
 
 ## 4. Khóa khẩn cấp

@@ -105,14 +105,44 @@ khởi động lại; các phiên VPN không bị ngắt.
 đặt `/etc/vpn-portal/policy.toml` (mục 3) và **giữ nguyên** `/etc/vpn-portal/templates.toml`.
 Lần `sync` đầu tiên đọc mẫu mà mỗi profile đang theo và chép quyền đó thành quyền riêng của
 profile (`allow = ["any"]` thành Toàn quyền; `lock_exempt` giữ nguyên), ghi `migrate` vào nhật
-ký. Kiểm tra: `sudo vpnportal list`. Sau đó có thể xoá `templates.toml`.
+ký. Kiểm tra: `sudo vpnportal list`. **Giữ** `templates.toml`: bản đầu cần nó nếu phải quay lại
+(mục 7), và cột mẫu cũ của từng profile được giữ nguyên trong sổ cho việc đó.
 
-## 7. Quay lại bản cũ
+## 7. Quay lại
+
+**Về bản portal trước** (vd bản mới có lỗi). `install.sh` lưu sổ trước mỗi lần cập nhật:
+`/var/lib/vpn-portal/registry.db.before-<giờ>`. Dùng bản lưu **trước lần nâng cấp cần bỏ** (bản
+cũ nhất sau lần cập nhật trước đó). Những thay đổi làm trên bản mới (đổi quyền, miễn khóa) sẽ
+mất theo.
+
+1. Dừng mọi thứ có thể cấp hay đổi profile:
+   ```bash
+   sudo systemctl stop vpn-portal-tick.timer vpn-portal-web vpn-portal-bot
+   ```
+2. Profile đang hiệu lực mà bản lưu không có (tạo sau mốc đó) vẫn giữ chứng chỉ, tệp ccd và
+   một địa chỉ mà sổ cũ có thể đã giao cho profile khác. Liệt kê rồi thu hồi chúng bằng bản
+   đang cài:
+   ```bash
+   B=/var/lib/vpn-portal/registry.db.before-<giờ>
+   sudo python3 -c "import sqlite3,sys; q=\"SELECT name FROM clients WHERE state='active'\"; now={r[0] for r in sqlite3.connect('/var/lib/vpn-portal/registry.db').execute(q)}; old={r[0] for r in sqlite3.connect(sys.argv[1]).execute(q)}; print('\n'.join(sorted(now-old)))" "$B"
+   sudo vpnportal revoke <tên>      # với từng tên ở trên
+   ```
+3. Khôi phục bằng API sao lưu của SQLite (không chép đè tệp: tệp `-wal` còn lại sẽ được ghi
+   lên bản vừa chép):
+   ```bash
+   sudo python3 -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).backup(sqlite3.connect('/var/lib/vpn-portal/registry.db'))" "$B"
+   ```
+4. Bỏ khỏi `policy.toml` các khóa bản trước chưa biết (vd `[dns]`, `max_per_address`,
+   `reserve_addresses`), hoặc với bản đầu thì kiểm tra `templates.toml` còn đó; rồi chạy
+   `install.sh` của bản trước, và `sudo vpnportal sync` của nó.
+
+**Gỡ hẳn portal** (về như trước khi cài):
 
 ```bash
 sudo ~/vpn-portal/deploy/rollback.sh
 ```
 
 Gỡ dịch vụ và luật tường lửa của portal, trả lại `server.conf`, `ipp.txt`, site nginx, bật lại
-`openvpn-web`/`openvpn-bot`. Giữ sổ và cấu hình để thử lại sau. Lưu ý: profile cấp trong lúc
-dùng portal vẫn hợp lệ, và sau khi quay lại thì **mọi** profile có toàn quyền như trước.
+`openvpn-web`/`openvpn-bot`. Giữ sổ và cấu hình để thử lại sau. Lưu ý: OpenVPN khởi động lại
+(mọi phiên bị ngắt), profile cấp trong lúc dùng portal vẫn hợp lệ, và sau khi gỡ thì **mọi**
+profile có toàn quyền như trước.

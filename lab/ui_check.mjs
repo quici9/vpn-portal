@@ -81,9 +81,13 @@ async function main() {
   ok("add row", await evaluate("document.querySelectorAll('[data-row]').length") === 2);
   await set("[name=t_addr]", "192.168.1.10", 1); await set("[name=t_ports]", "22", 1);
   ok("two hosts with ports: Hẹp", await label() === "Hẹp");
+  await set("[name=t_ports]", "1-65535", 1);
+  ok("every port as a range is not narrow", await label() === "Rộng");
+  await set("[name=t_ports]", "22", 1);
   ok("preview lists both + blocked", await evaluate("document.querySelectorAll('[data-reach] li').length") === 3);
   await set("[name=t_proto]", "all", 1);
-  ok("protocol 'all' disables the ports field", await evaluate("document.querySelectorAll('[name=t_ports]')[1].disabled") === true);
+  ok("protocol 'all' makes the ports field read-only (still submitted)", await evaluate("document.querySelectorAll('[name=t_ports]')[1].readOnly") === true &&
+     await evaluate("document.querySelectorAll('[name=t_ports]')[1].disabled") === false);
   ok("... and makes it Rộng", await label() === "Rộng");
   await set("[name=t_proto]", "tcp", 1); await set("[name=t_ports]", "22", 1);
   await click("[data-internet]");
@@ -103,7 +107,7 @@ async function main() {
   ok("... and does not count for the breadth", await label() === "Chưa chọn");
   await evaluate("document.querySelector('[data-builder]').submit(); true");
   await sleep(300); await waitLoad();
-  ok("name error shown", (await evaluate("document.body.innerText")).includes("Tên chỉ gồm chữ không dấu"));
+  ok("name error shown", (await evaluate("document.body.innerText")).includes("chỉ gồm chữ không dấu"));
   ok("row error shown", (await evaluate("document.querySelector('.target.has-error .error-text').innerText")).includes("ngoài phạm vi"));
   ok("values kept", await evaluate("document.querySelector('[name=t_addr]').value") === "10.9.9.9");
   await shot("ui-index-errors");

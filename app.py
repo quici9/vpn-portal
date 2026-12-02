@@ -18,7 +18,8 @@ from flask import (Flask, abort, flash, jsonify, redirect, render_template, requ
 from flask_wtf.csrf import CSRFError, CSRFProtect
 
 from vpnportal import config, openvpn, policy as pol
-from vpnportal.lifecycle import Portal, PortalError, access_from_form, describe_expiry, recent_drops
+from vpnportal.lifecycle import (Portal, PortalError, access_from_form, describe_expiry, name_problem,
+                                 recent_drops)
 from vpnportal.policy import BREADTH_LABEL, AccessError, format_duration
 from vpnportal.registry import now
 
@@ -47,8 +48,9 @@ _failed: dict[str, list[float]] = {}
 
 
 def portal() -> Portal:
-    # The policy is read per request so an edit applies without a restart.
-    return Portal(SETTINGS, pol.load(SETTINGS.policy_file))
+    # The policy is read per request so an edit applies without a restart; a broken edit
+    # falls back to the last good copy instead of taking the page down.
+    return Portal(SETTINGS, pol.load_live(SETTINGS.policy_file, SETTINGS.state_dir))
 
 
 def client_ip() -> str:
@@ -151,12 +153,16 @@ def _state_from_preset(policy: pol.Policy, preset_id: str | None) -> dict:
                   hours=p.hours, preset=p.id)
 
 
+MAX_FORM_HOURS = 100 * 365 * 24  # anything above is refused by the limits; keeps date math in range
+
+
 def _hours_from_form(form) -> int:
     try:
         n = int(form.get("amount", "0"))
     except ValueError:
         return 0
-    return n if form.get("unit") == "h" else n * 24
+    hours = n if form.get("unit") == "h" else n * 24
+    return max(0, min(hours, MAX_FORM_HOURS))
 
 
 # ------------------------------------------------------------------ public
@@ -180,8 +186,7 @@ def create():
     hours = _hours_from_form(request.form)
     preset = request.form.get("preset") or None
     preset = preset if p.policy.preset(preset or "") else None
-    name_error = None if (name and len(name) <= 64 and name.replace("_", "").replace("-", "").isalnum()
-                          and name.isascii()) else "Tên chỉ gồm chữ không dấu, số, dấu gạch dưới và gạch ngang."
+    name_error = name_problem(name)
     duration_error = p.policy.check_hours(access, hours) if not errors else None
 
     def again(msg: str | None = None):

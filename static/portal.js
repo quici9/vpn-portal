@@ -8,7 +8,8 @@
   const PROTO_LABEL = { all: "mọi giao thức", tcp: "TCP", udp: "UDP", "tcp+udp": "TCP+UDP" };
   const BREADTH_LABEL = { narrow: "Hẹp", wide: "Rộng", full: "Rất rộng", none: "Chưa chọn" };
   const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}(\/([0-9]|[12]\d|3[0-2]))?$/;
-  const PORTS = /^\s*\d{1,5}(\s*-\s*\d{1,5})?(\s*,\s*\d{1,5}(\s*-\s*\d{1,5})?)*\s*$/;
+  // like the server: items separated by commas and/or spaces, "8000-8100" or "8000 - 8100"
+  const PORTS = /^\s*\d{1,5}(\s*-\s*\d{1,5})?([\s,]+\d{1,5}(\s*-\s*\d{1,5})?)*[\s,]*$/;
 
   function formatDuration(h) {
     if (h % 8760 === 0) return `${h / 8760} năm`;
@@ -126,10 +127,15 @@
     const proto = $("[name=t_proto]", row);
     const ports = $("[name=t_ports]", row);
     const addr = $("[name=t_addr]", row);
-    proto.addEventListener("change", () => {
-      ports.disabled = proto.value === "all";
-      if (ports.disabled) ports.value = "";
-    });
+    // readonly, not disabled: a disabled field is not submitted, and the rows' fields are
+    // paired by position on the server
+    const syncPorts = () => {
+      const all = proto.value === "all";
+      ports.readOnly = all;
+      ports.setAttribute("aria-disabled", String(all));
+      if (all) ports.value = "";
+    };
+    proto.addEventListener("change", syncPorts);
     addr.addEventListener("blur", () => {
       const v = addr.value.trim();
       addr.classList.toggle("invalid", !!v && !IPV4.test(v));
@@ -153,7 +159,7 @@
       $("[name=t_proto]", row).value = values.proto || "tcp";
       $("[name=t_ports]", row).value = values.ports || "";
       $("[name=t_name]", row).value = values.name || "";
-      $("[name=t_ports]", row).disabled = (values.proto || "tcp") === "all";
+      $("[name=t_ports]", row).readOnly = (values.proto || "tcp") === "all";
     }
     list.append(row);
     wireRow(row);
@@ -174,7 +180,18 @@
     if (internet && internet.checked) return "full";
     const valid = targets.filter((t) => IPV4.test(t.address) && inScope(t.address));
     if (!valid.length) return "none";
-    const wide = valid.some((t) => (t.address.includes("/") && !t.address.endsWith("/32")) || t.proto === "all" || !t.ports);
+    const portCount = (p) => p.replace(/\s*-\s*/g, "-").split(/[,\s]+/).filter(Boolean).reduce((n, item) => {
+      const [a, b] = item.split("-").map((x) => parseInt(x, 10));
+      return n + (Number.isFinite(b) ? b - a + 1 : 1);
+    }, 0);
+    if (valid.some((t) => (t.address.includes("/") && !t.address.endsWith("/32")) || t.proto === "all" || !t.ports)) return "wide";
+    // ports are added up per address across lines, as on the server
+    const perHost = {};
+    valid.forEach((t) => {
+      const host = t.address.replace(/\/32$/, "");
+      perHost[host] = (perHost[host] || 0) + portCount(t.ports) * (t.proto === "tcp+udp" ? 2 : 1);
+    });
+    const wide = Object.values(perHost).some((n) => n > 100);
     return wide ? "wide" : "narrow";
   }
 

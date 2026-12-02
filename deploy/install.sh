@@ -13,7 +13,10 @@
 #   4. systemd units; the old openvpn-web/openvpn-bot units are stopped and disabled
 #   5. nginx serves the new static files
 #   6. sync (firewall, ccd, resolver), then a reconcile report (nothing deleted)
-# The way back: deploy/rollback.sh.
+# The policy is checked with the new code before anything changes. The web page, the bot
+# and the timer are stopped while code and register change (started again even if a step
+# fails); the register is saved first (/var/lib/vpn-portal/registry.db.before-<time>).
+# Ways back: docs/DEPLOYMENT.md section 7.
 set -euo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +43,60 @@ for pkg in python3-venv dnsmasq-base socat; do
 done
 if [ ${#need[@]} -gt 0 ]; then
     apt-get install -y --no-install-recommends "${need[@]}"
+fi
+
+# The policy as this version reads it, before anything is stopped or replaced
+# (policy.py needs only the standard library).
+if [ -f "$ETC/policy.toml" ]; then
+    python3 -c "import sys; sys.path.insert(0, sys.argv[1]); from vpnportal import policy; p = policy.load(__import__('pathlib').Path(sys.argv[2])); [print('   warning:', w) for w in p.warnings]" \
+        "$SRC" "$ETC/policy.toml" || fail "$ETC/policy.toml is invalid for this version: fix it first (nothing was changed)"
+fi
+
+# The running web page, bot and timer must not use half-replaced code or a register that
+# is being upgraded: stop them now. Those that were running start again at the end, or
+# on any failure (a signal included).
+stopped=()
+if systemctl cat vpn-portal-tick.timer >/dev/null 2>&1; then
+    systemctl is-active --quiet vpn-portal-tick.timer && stopped+=(vpn-portal-tick.timer)
+    systemctl stop vpn-portal-tick.timer
+    # a tick in progress may be revoking a certificate: let it finish, do not kill it
+    for _ in $(seq 1 120); do
+        systemctl is-active --quiet vpn-portal-tick.service || break
+        sleep 1
+    done
+fi
+for unit in vpn-portal-web.service vpn-portal-bot.service; do
+    if systemctl cat "$unit" >/dev/null 2>&1; then
+        state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+        case "$state" in active|activating|reloading) stopped+=("$unit") ;; esac
+        systemctl stop "$unit" 2>/dev/null || true
+    fi
+done
+restart_stopped() {
+    for unit in "${stopped[@]}"; do
+        systemctl start "$unit" 2>/dev/null || true
+    done
+}
+trap 'exit 130' INT TERM HUP     # so the exit handler sees a failure, not success
+drop_proto="" drop_port=""   # set while the VPN port is closed for the one-time restart below
+on_exit() {
+    rc=$?
+    if [ -n "$drop_port" ]; then
+        iptables -D INPUT -p "$drop_proto" --dport "$drop_port" -j DROP 2>/dev/null || true
+    fi
+    if [ "$rc" != 0 ] && [ ${#stopped[@]} -gt 0 ]; then
+        echo "install.sh failed: starting ${stopped[*]} again" >&2
+        restart_stopped
+    fi
+}
+trap on_exit EXIT
+[ ${#stopped[@]} -gt 0 ] && echo "   stopped for the update: ${stopped[*]}"
+# The register before anything touches it: the way back to the previous version.
+if [ -s /var/lib/vpn-portal/registry.db ]; then
+    python3 -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).backup(sqlite3.connect(sys.argv[2]))" \
+        /var/lib/vpn-portal/registry.db "/var/lib/vpn-portal/registry.db.before-$STAMP"
+    chmod 600 "/var/lib/vpn-portal/registry.db.before-$STAMP"
+    echo "   register saved: /var/lib/vpn-portal/registry.db.before-$STAMP"
 fi
 
 say "code -> $DEST"
@@ -108,7 +165,7 @@ if grep -q '^server 10\.8\.0\.0 255\.255\.255\.0$' "$SERVER_CONF"; then
     port="$(awk '$1 == "port" {print $2}' "$SERVER_CONF")"
     proto="$(awk '$1 == "proto" {sub(/[0-9]+$/, "", $2); print $2}' "$SERVER_CONF")"
     iptables -I INPUT 1 -p "${proto:-udp}" --dport "${port:-1194}" -j DROP
-    trap 'iptables -D INPUT -p "${proto:-udp}" --dport "${port:-1194}" -j DROP 2>/dev/null || true' EXIT
+    drop_proto="${proto:-udp}" drop_port="${port:-1194}"
     { printf 'status 3\n'; sleep 1; printf 'quit\n'; } \
         | socat -t 3 - UNIX-CONNECT:/var/run/openvpn/server.sock 2>/dev/null \
         | awk -F'\t' '$1 == "CLIENT_LIST" && $11 != "" {print $11}' | while read -r cid; do
@@ -131,8 +188,8 @@ if grep -q '^server 10\.8\.0\.0 255\.255\.255\.0$' "$SERVER_CONF"; then
         systemctl restart openvpn-server@server
         fail "server.conf change rolled back; see: journalctl -u openvpn-server@server"
     fi
-    iptables -D INPUT -p "${proto:-udp}" --dport "${port:-1194}" -j DROP 2>/dev/null || true
-    trap - EXIT
+    iptables -D INPUT -p "$drop_proto" --dport "$drop_port" -j DROP 2>/dev/null || true
+    drop_proto="" drop_port=""
     echo "   changed (backup: $SERVER_CONF.before-vpn-portal-$STAMP); OpenVPN restarted"
 elif grep -q '^server 10\.8\.0\.0 255\.255\.255\.0 nopool$' "$SERVER_CONF"; then
     echo "   already done"

@@ -24,9 +24,12 @@ from pathlib import Path
 
 PROTOS = ("all", "tcp", "udp", "tcp+udp")
 PROTO_LABEL = {"all": "mọi giao thức", "tcp": "TCP", "udp": "UDP", "tcp+udp": "TCP+UDP"}
-LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-DURATION = re.compile(r"^\s*([1-9][0-9]{0,4})\s*([hd]?)\s*$", re.I)
-PRESET_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+# Always used with fullmatch(): "$" alone would also accept a trailing newline.
+LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+DURATION = re.compile(r"\s*([1-9][0-9]{0,4})\s*([hd]?)\s*", re.I)
+PRESET_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+NAME_CHARS = re.compile(r"[a-z0-9.-]+")
+NARROW_PORTS = 100  # more ports than this on one target is not "narrow"
 PRIVATE_NETS = tuple(ipaddress.IPv4Network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"))
 MAX_PORT_ITEMS = 15  # iptables multiport limit (a range counts as two)
@@ -104,17 +107,20 @@ def _parse_net(text: str) -> ipaddress.IPv4Network:
 
 
 def parse_ports(text: str) -> tuple[str, ...]:
-    text = (text or "").replace(" ", "")
+    text = (text or "").strip()
     if not text:
         return ()
+    text = re.sub(r"\s*-\s*", "-", text)          # "8000 - 8100" is one range
+    items = [i for i in re.split(r"[,\s]+", text) if i]
+    if not items:
+        raise AccessError(f"Cổng «{text[:20]}» không hợp lệ (vd 443, 80,443, 8000-8100).")
     out: list[str] = []
     weight = 0
-    for item in text.split(","):
-        lo, sep, hi = item.partition("-")
-        try:
-            a, b = int(lo), int(hi or lo)
-        except ValueError:
-            raise AccessError(f"Cổng «{item}» không hợp lệ (vd 443, 80,443, 8000-8100).") from None
+    for item in items:
+        m = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", item)
+        if not m:
+            raise AccessError(f"Cổng «{item}» không hợp lệ (vd 443, 80,443, 8000-8100).")
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
         if not (1 <= a <= b <= 65535):
             raise AccessError(f"Cổng «{item}» nằm ngoài 1–65535.")
         val = str(a) if a == b else f"{a}:{b}"
@@ -126,13 +132,22 @@ def parse_ports(text: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+def port_count(ports: tuple[str, ...]) -> int:
+    n = 0
+    for p in ports:
+        lo, _, hi = p.partition(":")
+        n += int(hi or lo) - int(lo) + 1
+    return n
+
+
 def normalize_name(text: str | None) -> str | None:
     name = (text or "").strip().lower().rstrip(".")
     if not name:
         return None
     labels = name.split(".")
-    if len(name) > 253 or len(labels) < 2 or not all(LABEL.match(l) for l in labels):
-        raise AccessError(f"Tên miền «{text}» không hợp lệ (vd dichvu.lan).")
+    if (len(name) > 253 or len(labels) < 2 or not NAME_CHARS.fullmatch(name)
+            or not all(LABEL.fullmatch(l) for l in labels)):
+        raise AccessError(f"Tên miền «{(text or '').strip()[:60]}» không hợp lệ (vd dichvu.lan).")
     return name
 
 
@@ -141,7 +156,9 @@ def make_target(address: str, proto: str = "", ports: str = "", name: str = "") 
     net = _parse_net(address)
     proto = (proto or "").strip().lower() or ("tcp" if (ports or "").strip() else "all")
     if proto not in PROTOS:
-        raise AccessError(f"Giao thức «{proto}» không hợp lệ.")
+        raise AccessError(f"Giao thức «{proto[:20]}» không hợp lệ.")
+    if proto == "all" and (ports or "").strip():
+        raise AccessError("Đã chọn «Mọi giao thức»: bỏ trống ô Cổng, hoặc chọn TCP/UDP để giới hạn cổng.")
     port_items = parse_ports(ports) if proto != "all" else ()
     nm = normalize_name(name)
     if nm and net.prefixlen != 32:
@@ -154,16 +171,24 @@ def parse_target_text(text: str) -> Target:
     parts = text.split()
     if not 1 <= len(parts) <= 3:
         raise AccessError(f"«{text}»: viết '<địa chỉ> [tcp/443] [tên.miền]'.")
-    addr, proto, ports, name = parts[0], "", "", ""
-    rest = parts[1:]
-    if rest and "." in rest[-1] and not re.match(r"^[\d,\-]+$", rest[-1]):
-        name = rest.pop()
+    addr, rest = parts[0], parts[1:]
+    proto, ports, name = "", "", ""
+    spec_re = r"(all|tcp|udp|tcp\+udp)(/[\d,\-]+)?|[\d,\-]+"
+    if rest and not re.fullmatch(spec_re, rest[0], re.I):
+        if len(rest) == 1 and "." in rest[0]:
+            name, rest = rest[0], []
+        else:
+            raise AccessError(f"«{text}»: «{rest[0]}» không phải giao thức/cổng (vd tcp/443, udp/53, 22).")
     if rest:
-        spec = rest[0].lower()
-        if re.match(r"^[\d,\-]+$", spec):
+        spec = rest.pop(0).lower()
+        if re.fullmatch(r"[\d,\-]+", spec):
             proto, ports = "tcp", spec
         else:
             proto, _, ports = spec.partition("/")
+    if rest:
+        name = rest.pop(0)
+        if "." not in name:
+            raise AccessError(f"«{text}»: «{name}» không phải tên miền.")
     return make_target(addr, proto, ports, name)
 
 
@@ -174,6 +199,8 @@ def parse_target_token(token: str) -> Target:
     proto, ports = "", ""
     if sep:
         ports, _, proto = spec.partition("/")
+        if not ports.strip():
+            raise AccessError(f"«{token}»: ghi cổng sau dấu hai chấm (vd {addr}:443), hoặc bỏ dấu hai chấm để mở mọi cổng.")
         proto = proto or "tcp"
     return make_target(addr, proto, ports, name)
 
@@ -193,6 +220,12 @@ class Access:
         if self.full_tunnel:
             return "full"
         if any(not t.host or t.proto == "all" or not t.ports for t in self.targets):
+            return "wide"
+        # ports are added up per address: one opening split over several lines is still one
+        per_host: dict = {}
+        for t in self.targets:
+            per_host[t.net] = per_host.get(t.net, 0) + port_count(t.ports) * len(t.proto.split("+"))
+        if any(n > NARROW_PORTS for n in per_host.values()):
             return "wide"
         return "narrow"
 
@@ -217,15 +250,22 @@ class Access:
         return out
 
     def to_json(self) -> str:
-        return json.dumps({"targets": [t.to_text() for t in self.targets],
+        return json.dumps({"targets": [{"net": str(t.net), "proto": t.proto, "ports": list(t.ports),
+                                        "name": t.name} for t in self.targets],
                            "internet": self.internet, "everything": self.everything},
                           ensure_ascii=False)
 
     @classmethod
     def from_json(cls, text: str) -> "Access":
         d = json.loads(text)
-        return cls(tuple(parse_target_text(t) for t in d.get("targets", [])),
-                   bool(d.get("internet")), bool(d.get("everything")))
+        targets = []
+        for t in d.get("targets", []):
+            if isinstance(t, str):  # written by an earlier build as config text
+                targets.append(parse_target_text(t))
+                continue
+            ports = ",".join(p.replace(":", "-") for p in t.get("ports") or [])
+            targets.append(make_target(t["net"], t.get("proto") or "all", ports, t.get("name") or ""))
+        return cls(tuple(targets), bool(d.get("internet")), bool(d.get("everything")))
 
     def to_dict(self) -> dict:
         return {"targets": [t.to_dict() for t in self.targets],
@@ -267,6 +307,10 @@ class Policy:
     reminder_days: int = 3
     ovpn_ttl_hours: int = 24
     max_per_telegram_user: int = 5
+    max_per_address: int = 10
+    reserve_addresses: int = 20
+    upstream_dns: tuple[ipaddress.IPv4Address, ...] = ()
+    warnings: tuple[str, ...] = ()
 
     @property
     def example_address(self) -> str:
@@ -349,7 +393,7 @@ def format_duration(hours: int) -> str:
 
 
 def parse_duration(text: str, default_unit: str = "d") -> int:
-    m = DURATION.match(str(text))
+    m = DURATION.fullmatch(str(text))
     if not m:
         raise AccessError(f"Thời hạn «{text}» không hợp lệ: viết số kèm h (giờ) hoặc d (ngày), vd 8h, 30d.")
     n, unit = int(m.group(1)), (m.group(2) or default_unit).lower()
@@ -360,27 +404,61 @@ def _bad(msg: str) -> AccessError:
     return AccessError(f"policy.toml: {msg}")
 
 
-def parse(data: dict) -> Policy:
-    known = {"limits", "scope", "default", "names", "presets", "reminder_days", "ovpn_ttl_hours"}
-    unknown = set(data) - known
+def _keys(section: str, d: dict, allowed: set[str]) -> None:
+    unknown = set(d) - allowed
     if unknown:
-        raise _bad(f"unknown keys {', '.join(sorted(unknown))}")
+        raise _bad(f"[{section}]: unknown keys {', '.join(sorted(unknown))}")
+
+
+def _bool(section: str, d: dict, key: str, default: bool) -> bool:
+    v = d.get(key, default)
+    if not isinstance(v, bool):
+        raise _bad(f"[{section}] {key} must be true or false, got {v!r}")
+    return v
+
+
+def _int(section: str, d: dict, key: str, default: int, lo: int, hi: int) -> int:
+    v = d.get(key, default)
+    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+        raise _bad(f"[{section}] {key} must be a whole number {lo}..{hi}, got {v!r}")
+    return v
+
+
+def parse(data: dict) -> Policy:
+    try:
+        return _parse(data)
+    except AccessError:
+        raise
+    except (TypeError, AttributeError, KeyError, ValueError) as e:
+        # e.g. [presets.x] tables where a [[presets]] list is expected
+        raise _bad(f"wrong structure: {type(e).__name__}: {e}") from None
+
+
+def _parse(data: dict) -> Policy:
+    _keys("top level", data, {"limits", "scope", "default", "names", "presets", "dns",
+                              "reminder_days", "ovpn_ttl_hours"})
     limits = data.get("limits") or {}
     scope = data.get("scope") or {}
+    dns = data.get("dns") or {}
+    _keys("limits", limits, {"max_targets", "min_hours", "narrow_days", "wide_days", "full_days",
+                             "max_per_telegram_user", "max_per_address", "reserve_addresses"})
+    _keys("scope", scope, {"networks", "allow_internet", "allow_everything", "domains"})
+    _keys("dns", dns, {"upstream"})
+    _keys("default", data.get("default") or {}, {"targets"})
     try:
         networks = tuple(ipaddress.IPv4Network(n) for n in scope.get("networks") or [])
     except ValueError as e:
         raise _bad(f"scope.networks: {e}") from None
     if not networks:
         raise _bad("scope.networks is empty: list the networks users may open")
-    domains = tuple(d.strip(".").lower() for d in scope.get("domains") or ["lan"])
-    if not all(LABEL.match(d) for d in domains):
+    domains = tuple(str(d).strip(".").lower() for d in scope.get("domains") or ["lan"])
+    if not all(LABEL.fullmatch(d) for d in domains):
         raise _bad("scope.domains: write top-level names like 'lan'")
-    max_days = {"narrow": int(limits.get("narrow_days", 365)),
-                "wide": int(limits.get("wide_days", 90)),
-                "full": int(limits.get("full_days", 30))}
-    if not (1 <= max_days["full"] <= max_days["wide"] <= max_days["narrow"] <= 3650):
-        raise _bad("limits: need 1 <= full_days <= wide_days <= narrow_days <= 3650")
+    max_days = {"narrow": _int("limits", limits, "narrow_days", 365, 1, 3650),
+                "wide": _int("limits", limits, "wide_days", 90, 1, 3650),
+                "full": _int("limits", limits, "full_days", 30, 1, 3650)}
+    if not (max_days["full"] <= max_days["wide"] <= max_days["narrow"]):
+        raise _bad("limits: need full_days <= wide_days <= narrow_days")
     names: dict[str, ipaddress.IPv4Address] = {}
     for name, addr in (data.get("names") or {}).items():
         try:
@@ -388,22 +466,29 @@ def parse(data: dict) -> Policy:
             names[n] = ipaddress.IPv4Address(addr)
         except (AccessError, ValueError):
             raise _bad(f"names: '{name}' = '{addr}'") from None
+    try:
+        upstream = tuple(ipaddress.IPv4Address(a) for a in dns.get("upstream") or [])
+    except ValueError as e:
+        raise _bad(f"dns.upstream: {e}") from None
     pol = Policy(
         networks=networks,
-        allow_internet=bool(scope.get("allow_internet", True)),
-        allow_everything=bool(scope.get("allow_everything", True)),
+        allow_internet=_bool("scope", scope, "allow_internet", True),
+        allow_everything=_bool("scope", scope, "allow_everything", True),
         domains=domains,
-        max_targets=int(limits.get("max_targets", 20)),
-        min_hours=int(limits.get("min_hours", 1)),
+        max_targets=_int("limits", limits, "max_targets", 20, 1, 200),
+        min_hours=_int("limits", limits, "min_hours", 1, 1, 24 * 30),
         max_days=max_days,
         default=Access(),
         names=names,
-        reminder_days=int(data.get("reminder_days", 3)),
-        ovpn_ttl_hours=int(data.get("ovpn_ttl_hours", 24)),
-        max_per_telegram_user=int(limits.get("max_per_telegram_user", 5)),
+        reminder_days=_int("top level", data, "reminder_days", 3, 0, 60),
+        ovpn_ttl_hours=_int("top level", data, "ovpn_ttl_hours", 24, 1, 168),
+        max_per_telegram_user=_int("limits", limits, "max_per_telegram_user", 5, 1, 1000),
+        max_per_address=_int("limits", limits, "max_per_address", 10, 1, 1000),
+        reserve_addresses=_int("limits", limits, "reserve_addresses", 20, 0, 190),
+        upstream_dns=upstream,
     )
-    if not 1 <= pol.ovpn_ttl_hours <= 168:
-        raise _bad("ovpn_ttl_hours must be 1 to 168")
+    if pol.min_hours > max_days["full"] * 24:
+        raise _bad("limits: min_hours is longer than full_days")
     try:
         default = build_access([parse_target_text(t) for t in (data.get("default") or {}).get("targets") or []])
     except AccessError as e:
@@ -413,29 +498,60 @@ def parse(data: dict) -> Policy:
     presets = []
     for raw in data.get("presets") or []:
         pid = str(raw.get("id", ""))
-        if not PRESET_ID.match(pid):
+        if not PRESET_ID.fullmatch(pid):
             raise _bad(f"presets: bad id '{pid}'")
+        _keys(f"presets.{pid}", raw, {"id", "title", "description", "targets", "internet", "everything", "duration"})
         try:
             acc = build_access([parse_target_text(t) for t in raw.get("targets") or []],
-                               bool(raw.get("internet")), bool(raw.get("everything")))
+                               _bool(f"presets.{pid}", raw, "internet", False),
+                               _bool(f"presets.{pid}", raw, "everything", False))
             hours = parse_duration(raw.get("duration", "7d"))
         except AccessError as e:
             raise _bad(f"preset {pid}: {e}") from None
         presets.append(Preset(pid, str(raw.get("title") or pid), str(raw.get("description") or ""),
                               acc, hours))
-    pol = replace(pol, default=default, presets=tuple(presets))
+    pol = replace(pol, default=default)
+    # A quick fill that the limits no longer allow is left out (or shortened) with a
+    # warning: a policy edit must not take the page, the bot and the timer down.
+    kept, warnings = [], []
     for p in presets:
         problems = pol.check(p.access)
         if problems:
-            raise _bad(f"preset {p.id}: {problems[0][1]}")
-        if pol.check_hours(p.access, p.hours):
-            raise _bad(f"preset {p.id}: duration above the limit of its breadth")
-    return pol
+            warnings.append(f"preset {p.id} left out: {problems[0][1]}")
+            continue
+        hours = max(pol.min_hours, min(p.hours, pol.max_hours(p.access)))
+        if hours != p.hours:
+            warnings.append(f"preset {p.id}: duration set to {hours} hours by the limits")
+        kept.append(replace(p, hours=hours))
+    return replace(pol, presets=tuple(kept), warnings=tuple(warnings))
 
 
 def load(path: Path) -> Policy:
     with open(path, "rb") as f:
         return parse(tomllib.load(f))
+
+
+def load_live(path: Path, state_dir: Path) -> Policy:
+    """The policy for the running services. A copy of the last file that loaded is kept;
+    if an edit breaks the file, the page, the bot and the timer go on with that copy
+    (and log the error) instead of stopping."""
+    import logging
+    import shutil
+    good = Path(state_dir) / "policy.last-good.toml"
+    try:
+        pol = load(path)
+    except Exception as e:  # noqa: BLE001 - any broken edit: run on with the last good copy
+        if not good.exists():
+            raise
+        logging.getLogger("vpnportal").error("policy %s is invalid, using the last good copy: %s", path, e)
+        return load(good)
+    try:
+        if not good.exists() or good.read_bytes() != Path(path).read_bytes():
+            Path(state_dir).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, good)
+    except OSError:
+        pass
+    return pol
 
 
 # ---------------------------------------------------------------- legacy templates
@@ -451,17 +567,19 @@ def access_from_legacy_template(path: Path, template_id: str) -> tuple[Access, b
         t = (data.get("templates") or {}).get(data.get("default_template", ""))
         if t is None:
             return None
-    allow = t.get("allow") or []
-    everything = "any" in [a.strip().lower() for a in allow]
-    internet = bool(t.get("internet_via_vpn"))
+    allow = [str(a).strip().lower() for a in t.get("allow") or []]
+    everything = "any" in allow
+    # Never wider than before: the old firewall let a template reach the Internet only
+    # with an explicit "internet" rule (internet_via_vpn alone just moved the route), and
+    # an "X icmp" rule allowed ping only, which every target now gets anyway: it is dropped.
+    internet = "internet" in allow
     targets = []
-    for rule in allow:
-        r = rule.strip().lower()
+    for r in allow:
         if r in ("any", "internet"):
             continue
         parts = r.split()
         if len(parts) == 2 and parts[1] == "icmp":
-            parts = parts[:1]
+            continue
         try:
             targets.append(parse_target_text(" ".join(parts)))
         except AccessError:

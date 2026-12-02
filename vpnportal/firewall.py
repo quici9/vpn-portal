@@ -6,11 +6,11 @@ Layout (filter table, all chains ours, prefix VPNP-):
     INPUT    -i tun+ -j VPNP-IN       (rule 1: the VPN server itself is a destination too)
 
     VPNP-FWD / VPNP-IN:
-        (IN only) DNS to the gateway   -> ACCEPT
         -s <client ip>                 -> VPNP-C<id>    one per registered profile
         -s <vpn network>               -> VPNP-DEF      clients the register does not know
         anything else                  -> DROP
     VPNP-C<id> / VPNP-DEF:
+        DNS to the VPN resolver on the gateway                     -> ACCEPT
         each target: address [+ protocol + ports], and ping to it  -> ACCEPT
         Internet through the VPN       -> VPNP-INET (private ranges RETURN, the rest ACCEPT)
         full access                    -> ACCEPT
@@ -18,7 +18,9 @@ Layout (filter table, all chains ours, prefix VPNP-):
 
 There is no blanket "established -> ACCEPT": every packet from a client is judged again,
 so a lock or a change of access also stops connections that were already open. (Replies
-to the client come in on another interface and are not here.)
+to the client come in on another interface and are not here.) DNS to the resolver is part
+of each profile's chain, not open to the whole VPN network: a locked profile gets none,
+which matters when the resolver forwards to the Internet ([dns] upstream).
 
 OpenVPN (tun mode) drops packets whose source is not the address it gave the client, so
 matching on source address identifies the profile.
@@ -85,9 +87,11 @@ def _target_lines(chain: str, t: Target) -> list[str]:
     return lines
 
 
-def _access_lines(chain: str, access: Access, tag: str, blocked: bool) -> list[str]:
+def _access_lines(chain: str, access: Access, tag: str, blocked: bool, gateway) -> list[str]:
     lines: list[str] = []
     if not blocked:
+        lines.append(f"-A {chain} -d {gateway} -p udp --dport 53 -j ACCEPT")
+        lines.append(f"-A {chain} -d {gateway} -p tcp --dport 53 -j ACCEPT")
         if access.everything:
             lines.append(f"-A {chain} -j ACCEPT")
         else:
@@ -105,18 +109,14 @@ def render(settings: Settings, policy: Policy, clients: list[Client], locked: bo
     decls = [f":{FWD} - [0:0]", f":{INP} - [0:0]", f":{DEF} - [0:0]", f":{INET} - [0:0]"]
     rules: list[str] = [f"-A {INET} -d {net} -j RETURN" for net in PRIVATE_NETS]
     rules.append(f"-A {INET} -j ACCEPT")
-    rules += _access_lines(DEF, policy.default, log_tag(None), blocked=locked)
+    net, gw = settings.vpn_network, settings.gateway
+    rules += _access_lines(DEF, policy.default, log_tag(None), blocked=locked, gateway=gw)
     for c in clients:
         chain = chain_for(c)
         decls.append(f":{chain} - [0:0]")
         rules += _access_lines(chain, c.access or policy.default, log_tag(c),
-                               blocked=locked and not c.lock_exempt)
-    net, gw = settings.vpn_network, settings.gateway
+                               blocked=locked and not c.lock_exempt, gateway=gw)
     for parent in (FWD, INP):
-        if parent == INP:
-            # the VPN resolver (names only); answers nothing else
-            rules.append(f"-A {INP} -s {net} -d {gw} -p udp --dport 53 -j ACCEPT")
-            rules.append(f"-A {INP} -s {net} -d {gw} -p tcp --dport 53 -j ACCEPT")
         for c in clients:
             rules.append(f"-A {parent} -s {c.ip}/32 -j {chain_for(c)}")
         rules.append(f"-A {parent} -s {net} -j {DEF}")

@@ -24,7 +24,8 @@ wait_reinit() { for _ in $(seq 1 40); do [ "$(inits "$1")" -gt "$2" ] && return 
 tun_ip() { cli ip -4 -br addr show tun0 | awk '{print $3}'; }
 start_client() { # name [password]: connect with /profiles/<name>.ovpn
     local name="$1" password="${2:-}"
-    cli sh -c 'pkill openvpn; sleep 1; ip route flush table main dev tun0 2>/dev/null; true'
+    # the previous client must be gone, or the new one opens tun1 and they fight over routes
+    cli sh -c 'pkill openvpn; for i in $(seq 1 50); do pgrep -x openvpn >/dev/null || break; sleep 0.2; done; pkill -9 openvpn 2>/dev/null; sleep 0.5; true'
     if [ -n "$password" ]; then
         printf '%s\n' "$password" > "state/client/$name.pass"
         cli openvpn --config "/profiles/$name.ovpn" --askpass "/profiles/$name.pass" --log "/tmp/$name.log" --daemon

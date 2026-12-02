@@ -32,11 +32,11 @@ log = logging.getLogger("vpnportal.bot")
 SETTINGS = config.load()
 ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "0") or 0)
 ALLOWED_GROUP_IDS = {int(x) for x in os.environ.get("ALLOWED_GROUP_IDS", "").split(",") if x.strip()}
-DURATION_TOKEN = re.compile(r"^\d+[hdHD]?$")
+DURATION_TOKEN = re.compile(r"\d{1,5}[hd]", re.I)  # with its unit: a bare number could be a port
 
 
 def portal() -> Portal:
-    return Portal(SETTINGS, pol.load(SETTINGS.policy_file))
+    return Portal(SETTINGS, pol.load_live(SETTINGS.policy_file, SETTINGS.state_dir))
 
 
 def allowed(update: Update) -> bool:
@@ -55,14 +55,20 @@ async def reply(update: Update, text: str) -> None:
 
 def parse_request(args: list[str], policy: pol.Policy) -> tuple[pol.Access, int, str | None]:
     """'/getvpn 30d 192.168.1.26:443@x.lan internet' -> (access, hours, preset id)."""
-    targets, internet, everything, hours, preset = [], False, False, None, None
+    targets, internet, everything, preset = [], False, False, None
+    hours, preset_hours = None, None
     for a in args:
         low = a.lower()
-        if DURATION_TOKEN.match(a) and hours is None:
+        if DURATION_TOKEN.fullmatch(a):
+            if hours is not None:
+                raise AccessError("Chỉ ghi một thời hạn.")
             hours = parse_duration(a)
+        elif re.fullmatch(r"\d+", a):
+            raise AccessError(f"«{a}»: thời hạn ghi kèm đơn vị (vd {a}d hoặc {a}h); cổng ghi sau dấu hai chấm "
+                              f"(vd 192.168.1.10:{a}).")
         elif low == "internet":
             internet = True
-        elif low in ("toanquyen", "toàn-quyền", "all"):
+        elif low in ("toanquyen", "toàn-quyền", "toàn_quyền"):
             everything = True
         elif policy.preset(low):
             p = policy.preset(low)
@@ -70,12 +76,14 @@ def parse_request(args: list[str], policy: pol.Policy) -> tuple[pol.Access, int,
             targets += list(p.access.targets)
             internet |= p.access.internet
             everything |= p.access.everything
-            hours = hours or p.hours
+            preset_hours = p.hours
         else:
             targets.append(pol.parse_target_token(a))
     access = pol.build_access(targets, internet, everything)
+    limit = policy.max_hours(access)
     if hours is None:
-        hours = min(30 * 24, policy.max_hours(access))
+        # what the user did not say: the quick fill's duration, else 30 days, within the limits
+        hours = max(policy.min_hours, min(preset_hours or 30 * 24, limit))
     return access, hours, preset
 
 
@@ -141,7 +149,10 @@ async def getvpn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:  # noqa: BLE001
         log.warning("cannot message %s: %s", user.id, type(e).__name__)
         # Nobody received the file: do not leave a profile that no one holds.
-        await asyncio.to_thread(p.revoke, name, actor=f"bot:{user.id}", reason="không gửi được tin nhắn riêng")
+        try:
+            await asyncio.to_thread(p.revoke, name, actor=f"bot:{user.id}", reason="không gửi được tin nhắn riêng")
+        except PortalError as err:  # the timer retries the certificate
+            log.warning("revoke %s after failed delivery: %s", name, err)
         await msg.edit_text(f"{who(user)}: bot chưa nhắn riêng được cho bạn. Mở @{context.bot.username}, "
                             "gửi /start rồi thử lại.")
 

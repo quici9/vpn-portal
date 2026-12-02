@@ -34,16 +34,23 @@ def ccd(settings: Settings, policy: Policy, client: Client, names: dict) -> str:
         for net in access.routes():
             lines.append(f'push "route {net.network_address} {net.netmask}"')
     domains = policy.dns_domains(list(names))
-    if domains:
+    if not access.full_tunnel:
         # Split DNS (OpenVPN 2.6 clients): only these domains are asked through the VPN.
+        if domains:
+            lines.append(f'push "dns server 0 address {settings.gateway}"')
+            lines.append(f'push "dns server 0 resolve-domains {" ".join(domains)}"')
+    elif policy.upstream_dns:
+        # Everything goes through the VPN: the resolver answers the .lan names and forwards
+        # the rest, so it can be the client's only DNS.
         lines.append(f'push "dns server 0 address {settings.gateway}"')
-        lines.append(f'push "dns server 0 resolve-domains {" ".join(domains)}"')
+    # else: keep the server's own DNS push (a --dns push would replace it on 2.6
+    # clients, and the resolver could not answer Internet names)
     return "\n".join(lines) + "\n"
 
 
 def dnsmasq(settings: Settings, policy: Policy, names: dict) -> str:
     lines = [
-        "# managed by vpn-portal: names for VPN clients, nothing else",
+        "# managed by vpn-portal: resolver for VPN clients",
         f"interface={settings.tun_iface}",
         "bind-dynamic",
         "except-interface=lo",
@@ -55,6 +62,10 @@ def dnsmasq(settings: Settings, policy: Policy, names: dict) -> str:
     ]
     for domain in policy.dns_domains(list(names)):
         lines.append(f"local=/{domain}/")
+    # Other names go to the upstream resolvers when the policy lists any: a client that
+    # does not do split DNS (or blocks DNS outside the tunnel) still resolves the Internet.
+    for addr in policy.upstream_dns:
+        lines.append(f"server={addr}")
     for name, addr in sorted(names.items()):
         lines.append(f"host-record={name},{addr}")
     return "\n".join(lines) + "\n"

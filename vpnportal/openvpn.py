@@ -28,19 +28,37 @@ def _asn1_time(text: str) -> datetime:
     return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
 
 
-def read_index(path: Path) -> list[Cert]:
-    """Client certificates in easy-rsa's index.txt (the server's own is left out)."""
-    certs = []
+class PkiError(RuntimeError):
+    """easy-rsa's index cannot be read: nothing may be concluded about certificates."""
+
+
+def server_cert_name(settings: Settings) -> str | None:
+    """The server's own certificate, from the 'cert' line of server.conf."""
+    try:
+        for line in (settings.server_dir / "server.conf").read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "cert":
+                return Path(parts[1]).stem
+    except OSError:
+        pass
+    return None
+
+
+def read_index(path: Path, server_name: str | None = None) -> list[Cert]:
+    """Client certificates in easy-rsa's index.txt (the server's own is left out).
+    A missing or unreadable index raises PkiError: an empty list would read as
+    "every certificate is gone" and end every profile."""
     try:
         lines = path.read_text().splitlines()
-    except FileNotFoundError:
-        return []
+    except OSError as e:
+        raise PkiError(f"cannot read {path}: {e}") from e
+    certs = []
     for line in lines:
         parts = line.split("\t")
         if len(parts) < 6 or "/CN=" not in parts[5]:
             continue
         name = parts[5].split("/CN=", 1)[1].split("/", 1)[0]
-        if name.startswith("server_") or name == "server":
+        if name == server_name or name == "server" or (server_name is None and name.startswith("server_")):
             continue
         certs.append(Cert(name, parts[0], _asn1_time(parts[1]), parts[3]))
     return certs
@@ -49,7 +67,7 @@ def read_index(path: Path) -> list[Cert]:
 def valid_certs(settings: Settings) -> dict[str, Cert]:
     """Certificates easy-rsa still lists as valid, by name (latest wins)."""
     out: dict[str, Cert] = {}
-    for c in read_index(settings.index_file):
+    for c in read_index(settings.index_file, server_cert_name(settings)):
         if c.status == "V":
             out[c.name] = c
     return out
