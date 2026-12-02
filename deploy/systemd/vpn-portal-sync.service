@@ -1,0 +1,14 @@
+[Unit]
+Description=VPN portal: firewall, ccd files and resolver config from the register
+After=iptables-openvpn.service openvpn-server@server.service
+Wants=iptables-openvpn.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/vpn-portal
+EnvironmentFile=/etc/vpn-portal/env
+ExecStart=/opt/vpn-portal/venv/bin/python -m vpnportal sync
+
+[Install]
+WantedBy=multi-user.target

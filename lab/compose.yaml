@@ -1,0 +1,40 @@
+# Lab for the VPN portal: docker compose -f lab/compose.yaml up -d --build
+# lan = stand-in for the internal network, wan = the users' side (4G).
+name: vpnp-lab
+networks:
+  lan:
+    ipam: {config: [{subnet: 172.30.43.0/24}]}
+  wan:
+    ipam: {config: [{subnet: 172.30.99.0/24}]}
+services:
+  vpn:
+    build: {context: ., dockerfile: Dockerfile.vpn}
+    privileged: true
+    cgroup: host
+    tmpfs: [/run, /run/lock]
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - ..:/src:ro
+    networks:
+      lan: {ipv4_address: 172.30.43.174}
+      wan: {ipv4_address: 172.30.99.10}
+  web:
+    build: {context: ., dockerfile: Dockerfile.node}
+    command: sh -c "ip route add 10.8.0.0/24 via 172.30.43.174; python3 -m http.server 443 & python3 -m http.server 22 & sleep infinity"
+    cap_add: [NET_ADMIN]
+    networks:
+      lan: {ipv4_address: 172.30.43.26}
+  other:
+    build: {context: ., dockerfile: Dockerfile.node}
+    command: sh -c "python3 -m http.server 80 & sleep infinity"
+    networks:
+      lan: {ipv4_address: 172.30.43.24}
+  client:
+    build: {context: ., dockerfile: Dockerfile.node}
+    command: sleep infinity
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    volumes:
+      - ./state/client:/profiles
+    networks:
+      wan: {ipv4_address: 172.30.99.20}

@@ -1,0 +1,16 @@
+[Unit]
+Description=VPN portal: Telegram bot
+After=network-online.target openvpn-server@server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/vpn-portal
+EnvironmentFile=/etc/vpn-portal/env
+ExecStart=/opt/vpn-portal/venv/bin/python /opt/vpn-portal/bot.py
+Restart=always
+RestartSec=10
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+anyio==4.16.0
+blinker==1.9.0
+certifi==2026.11.20
+click==8.5.1
+Flask==3.1.2
+Flask-WTF==1.2.2
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+itsdangerous==2.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+python-telegram-bot==22.6
+typing_extensions==4.16.0
+Werkzeug==3.1.9
+WTForms==3.3.2

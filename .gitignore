@@ -1,0 +1,39 @@
+# OpenVPN Manager - Ignore these files
+
+# Environment files with secrets
+.env
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test lab state
+lab/state/
+.pytest_cache/
+.venv/
+
+# Site configuration with real addresses: copied to the server, never published
+site/
+
+# Third-party installer (angristan/openvpn-install, MIT): taken from the server, not published here
+openvpn-install.sh

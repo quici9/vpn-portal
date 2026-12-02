@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Quản trị VPN{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block body %}
+{% set csrf %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endset %}
+<div class="row">
+  <h1>Quản trị VPN</h1>
+  <span class="spacer"></span>
+  <form method="post" action="{{ url_for('admin_lock') }}">{{ csrf }}
+    {% if p.is_locked %}
+      <input type="hidden" name="on" value="0"><button class="ghost" type="submit">Mở khóa khẩn cấp</button>
+    {% else %}
+      <input type="hidden" name="on" value="1"><button class="danger" type="submit">Khóa khẩn cấp</button>
+    {% endif %}
+  </form>
+  <form method="post" action="{{ url_for('admin_logout') }}">{{ csrf }}<button class="ghost" type="submit">Đăng xuất</button></form>
+</div>
+{% if p.is_locked %}<div class="banner">Đang khóa khẩn cấp: không cấp profile mới; chỉ các mẫu miễn khóa còn hoạt động.</div>{% endif %}
+{% if not sessions_known %}<div class="banner">Không đọc được trạng thái kết nối (management socket của OpenVPN không trả lời).</div>{% endif %}
+
+<h2>Profile đang hiệu lực ({{ clients|length }})</h2>
+<div class="card">
+<table>
+  <tr><th>Tên</th><th>Mẫu</th><th>IP VPN</th><th>Hết hạn</th><th>Cấp qua</th><th>Thao tác</th></tr>
+  {% for c in clients %}
+  {% set t = p.template_of(c) %}
+  {% set s = online.get(c.name) %}
+  <tr>
+    <td><span class="dot {% if s %}on{% endif %}"></span>{{ c.name }}
+      {% if s %}<br><small class="muted">từ {{ s.real_address }}, từ {{ s.connected_since|when }}</small>{% endif %}</td>
+    <td>{{ t.title }}{% if c.template not in p.catalog.templates %}<br><small class="kind">mẫu «{{ c.template }}» không còn: đang theo mặc định</small>{% endif %}</td>
+    <td><code>{{ c.ip }}</code></td>
+    <td>{{ c.expires_at|when }}<br><small class="muted">{{ describe_expiry(c) }}</small></td>
+    <td>{{ c.created_via }}<br><small class="muted">{{ c.created_from or '' }}</small></td>
+    <td>
+      <form method="post" action="{{ url_for('admin_template', name=c.name) }}">{{ csrf }}
+        <select name="template">{% for o in p.catalog.templates.values() %}<option value="{{ o.id }}" {% if o.id == c.template %}selected{% endif %}>{{ o.title }}</option>{% endfor %}</select>
+        <button class="small ghost" type="submit">Đổi mẫu</button>
+      </form>
+      {% if t.renewable %}
+      <form method="post" action="{{ url_for('admin_renew', name=c.name) }}">{{ csrf }}
+        <select name="hours">{% for h in t.durations %}<option value="{{ h }}">{{ h|dur }}</option>{% endfor %}</select>
+        <button class="small ghost" type="submit">Gia hạn</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ url_for('admin_revoke', name=c.name) }}">{{ csrf }}
+        <button class="small danger" type="submit">Thu hồi</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">Chưa có profile nào trong sổ.</td></tr>
+  {% endfor %}
+</table>
+</div>
+
+<h2>Đối soát ({{ findings|length }})</h2>
+<div class="card">
+  <p class="muted">So sổ với máy chủ. Chứng chỉ chưa có trong sổ chỉ được báo: đưa vào sổ với đúng mẫu, hoặc thu hồi.
+  Các mục khác là rác, bấm «Dọn» để xóa.</p>
+  <table>
+    <tr><th>Loại</th><th>Đối tượng</th><th>Chi tiết</th><th></th></tr>
+    {% for f in findings %}
+    <tr>
+      <td class="kind">{{ f.kind }}</td><td><code>{{ f.subject }}</code></td><td>{{ f.detail }}</td>
+      <td>
+      {% if f.kind == 'unregistered-cert' %}
+        <form method="post" action="{{ url_for('admin_register', name=f.subject) }}">{{ csrf }}
+          <select name="template">{% for o in p.catalog.templates.values() %}<option value="{{ o.id }}">{{ o.title }}</option>{% endfor %}</select>
+          <button class="small ghost" type="submit">Đưa vào sổ</button>
+        </form>
+        <form method="post" action="{{ url_for('admin_revoke', name=f.subject) }}">{{ csrf }}
+          <button class="small danger" type="submit">Thu hồi</button>
+        </form>
+      {% endif %}
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="4" class="fixed">Sổ và máy chủ khớp nhau.</td></tr>
+    {% endfor %}
+  </table>
+  {% if findings %}
+  <form method="post" action="{{ url_for('admin_reconcile') }}">{{ csrf }}
+    <p><button type="submit">Dọn rác</button> <small class="muted">Không đụng tới chứng chỉ còn hạn chưa có trong sổ.</small></p>
+  </form>
+  {% endif %}
+</div>
+
+<h2>Bị tường lửa chặn, 24 giờ qua</h2>
+<div class="card">
+  <table>
+    <tr><th>Profile</th><th>Mẫu</th><th>Đích</th><th>Giao thức</th><th>Cổng</th><th>Số lần</th></tr>
+    {% for (who, tpl, dst, proto, port), n in drops %}
+    <tr><td>{{ who }}</td><td>{{ tpl }}</td><td><code>{{ dst }}</code></td><td>{{ proto }}</td><td>{{ port }}</td><td>{{ n }}</td></tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">Không có.</td></tr>
+    {% endfor %}
+  </table>
+  <p class="hint">Mỗi mẫu ghi tối đa 6 gói/phút. Một đích bị chặn nhiều lần thường là nhu cầu thật: cân nhắc thêm vào mẫu.</p>
+</div>
+
+<h2>Đã kết thúc gần đây</h2>
+<div class="card">
+  <table>
+    <tr><th>Tên</th><th>Mẫu</th><th>Trạng thái</th><th>Lúc</th><th>Lý do</th></tr>
+    {% for c in ended %}
+    <tr><td>{{ c.name }}</td><td>{{ c.template }}</td><td>{{ c.state }}</td><td>{{ c.ended_at|when }}</td><td>{{ c.end_reason }}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">Không có.</td></tr>{% endfor %}
+  </table>
+</div>
+
+<h2>Nhật ký</h2>
+<div class="card">
+  <table>
+    <tr><th>Lúc (UTC)</th><th>Ai</th><th>Việc</th><th>Profile</th><th>Chi tiết</th></tr>
+    {% for a in audit %}
+    <tr><td>{{ a.ts }}</td><td>{{ a.actor }}</td><td>{{ a.action }}</td><td>{{ a.client or '' }}</td><td>{{ a.detail or '' }}</td></tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

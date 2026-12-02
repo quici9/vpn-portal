@@ -1,0 +1,9 @@
+[Unit]
+Description=VPN portal: expire profiles, send reminders, remove garbage
+After=vpn-portal-sync.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vpn-portal
+EnvironmentFile=/etc/vpn-portal/env
+ExecStart=/opt/vpn-portal/venv/bin/python -m vpnportal tick

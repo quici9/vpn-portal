@@ -1,0 +1,10 @@
+# Lab only: Ubuntu 24.04 with systemd, like the production server.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      systemd systemd-sysv dbus iproute2 iptables socat curl ca-certificates openssl \
+      openvpn easy-rsa dnsmasq-base python3 python3-venv python3-pip procps kmod \
+    && rm -rf /var/lib/apt/lists/* \
+    && systemctl mask systemd-resolved.service getty@tty1.service
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

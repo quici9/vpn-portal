@@ -1,0 +1,6 @@
+#!/bin/sh
+# Operator command: vpnportal <command> (see: vpnportal help). Runs with the service's
+# environment file, parsed by systemd exactly as for the services.
+exec systemd-run --quiet --pipe --wait --collect \
+    -p EnvironmentFile=/etc/vpn-portal/env -p WorkingDirectory=/opt/vpn-portal \
+    /opt/vpn-portal/venv/bin/python -m vpnportal "$@"

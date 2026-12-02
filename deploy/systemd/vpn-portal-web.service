@@ -1,0 +1,15 @@
+[Unit]
+Description=VPN portal: web page (127.0.0.1:5000, behind nginx)
+After=network.target openvpn-server@server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/vpn-portal
+EnvironmentFile=/etc/vpn-portal/env
+ExecStart=/opt/vpn-portal/venv/bin/python /opt/vpn-portal/app.py
+Restart=always
+RestartSec=5
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Profile {{ issued.client.name }}{% endblock %}
+{% block body %}
+<h1>Đã tạo profile «{{ issued.client.name }}»</h1>
+<p class="sub">{{ template.title }} · hết hạn {{ issued.client.expires_at|when }}</p>
+
+<div class="card">
+  <label>Mật khẩu của profile</label>
+  <div class="secret">{{ issued.password }}</div>
+  <p class="hint">Chỉ hiện <b>một lần</b> trên trang này. Chép lại ngay: phải nhập khi kết nối.</p>
+</div>
+
+<div class="card">
+  <p><a class="btn" href="{{ url_for('download', token=issued.token) }}">Tải file {{ issued.client.name }}.ovpn</a></p>
+  <p class="hint">Liên kết chỉ tải được <b>một lần</b> và hết hạn sau {{ ttl }} giờ. Sau khi tải, file bị xóa khỏi máy chủ:
+  mất file thì tạo profile mới.</p>
+</div>
+
+<div class="card">
+  <label>Cách dùng</label>
+  <ol>
+    <li>Cài OpenVPN Connect (bản 3 trở lên) hoặc OpenVPN GUI (bản 2.6 trở lên).</li>
+    <li>Nhập file <code>.ovpn</code> vừa tải, kết nối, nhập mật khẩu ở trên.</li>
+    {% if not template.internet_via_vpn %}
+    <li>Internet của máy vẫn đi đường cũ; chỉ các địa chỉ dưới đây đi qua VPN.</li>
+    {% endif %}
+    {% if template.dns and catalog.names %}
+    <li>Mở trực tiếp bằng tên:
+      {% for name in catalog.names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.
+      Không cần sửa tệp hosts.</li>
+    {% endif %}
+  </ol>
+  {% for r in template.rules %}<span class="tag {% if r.kind == 'any' %}full{% endif %}">{{ r.describe() }}</span>{% endfor %}
+</div>
+<p><a href="{{ url_for('index') }}">← Tạo profile khác</a></p>
+{% endblock %}

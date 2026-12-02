@@ -1,0 +1,6 @@
+# Lab only: LAN hosts and the VPN client.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      openvpn iproute2 iptables curl ca-certificates python3 dnsutils netcat-openbsd procps \
+    && rm -rf /var/lib/apt/lists/*

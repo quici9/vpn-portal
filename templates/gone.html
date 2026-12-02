@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Liên kết đã hết hiệu lực{% endblock %}
+{% block body %}
+<h1>Liên kết đã hết hiệu lực</h1>
+<div class="card">
+  <p>File profile chỉ tải được một lần và chỉ trong thời hạn ngắn. Liên kết này đã được dùng hoặc đã quá hạn.</p>
+  <p>Nếu chưa nhận được file, hãy tạo profile mới.</p>
+</div>
+<p><a href="{{ url_for('index') }}">← Trang cấp profile</a></p>
+{% endblock %}

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Cấp profile VPN{% endblock %}
+{% block body %}
+<h1>Cấp profile VPN</h1>
+<p class="sub">Chọn mẫu quyền đúng với việc cần làm. Mẫu càng ít quyền thì dùng được càng lâu.</p>
+{% if locked %}<div class="banner">Hệ thống đang khóa khẩn cấp: tạm ngừng cấp profile mới.</div>{% endif %}
+
+<form class="card" method="post" action="{{ url_for('create') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="field">
+    <label for="client_name">Tên profile</label>
+    <input type="text" id="client_name" name="client_name" required maxlength="64"
+           pattern="[A-Za-z0-9_\-]+" autocomplete="off" placeholder="vd: nguyenvana_laptop">
+    <p class="hint">Chữ, số, dấu gạch dưới và gạch ngang. Nên ghi tên người và thiết bị.</p>
+  </div>
+  <div class="field">
+    <label for="choice">Mẫu quyền và thời hạn</label>
+    <select id="choice" name="choice" required>
+      {% for t in catalog.templates.values() %}
+      <optgroup label="{{ t.title }}">
+        {% for h in t.durations %}
+        <option value="{{ t.id }}:{{ h }}" {% if t.id == catalog.default_template and loop.last %}selected{% endif %}>{{ t.title }} — {{ h|dur }}</option>
+        {% endfor %}
+      </optgroup>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="full" type="submit" {% if locked %}disabled{% endif %}>Tạo profile</button>
+</form>
+
+<div class="card">
+  {% for t in catalog.templates.values() %}
+  <div class="tpl">
+    <b>{{ t.title }}</b>
+    {% if t.description %}<small>{{ t.description }}</small><br>{% endif %}
+    {% for r in t.rules %}<span class="tag {% if r.kind == 'any' %}full{% endif %}">{{ r.describe() }}</span>{% endfor %}
+    <span class="tag">tối đa {{ t.max_hours|dur }}</span>
+    {% if t.renewable %}<span class="tag">gia hạn được qua Telegram</span>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}

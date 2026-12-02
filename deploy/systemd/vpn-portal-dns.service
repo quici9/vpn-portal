@@ -1,0 +1,13 @@
+[Unit]
+Description=VPN portal: resolver for VPN clients (names of templates.toml [names] only)
+After=openvpn-server@server.service vpn-portal-sync.service
+ConditionPathExists=/var/lib/vpn-portal/dnsmasq.conf
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/var/lib/vpn-portal/dnsmasq.conf --pid-file=
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

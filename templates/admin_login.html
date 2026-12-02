@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Quản trị VPN{% endblock %}
+{% block body %}
+<h1>Quản trị VPN</h1>
+{% if not configured %}<div class="banner">Chưa đặt ADMIN_PASSWORD trong cấu hình: trang quản trị bị tắt.</div>{% endif %}
+<form class="card" method="post" action="{{ url_for('admin_login_post') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="field">
+    <label for="password">Mật khẩu</label>
+    <input type="password" id="password" name="password" required autocomplete="current-password">
+  </div>
+  <button class="full" type="submit" {% if not configured %}disabled{% endif %}>Đăng nhập</button>
+</form>
+{% endblock %}

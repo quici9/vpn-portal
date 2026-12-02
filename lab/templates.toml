@@ -1,0 +1,27 @@
+# Lab copy of deploy/templates.toml with the lab's addresses.
+default_template = "web-app"
+reminder_days = 3
+ovpn_ttl_hours = 24
+
+[names]
+"app.lan" = "172.30.43.26"
+
+[templates.web-app]
+title = "Xem trang web nội bộ"
+allow = ["172.30.43.26 tcp/443"]
+durations = ["30d", "90d", "180d", "365d"]
+renewable = true
+
+[templates.dev-short]
+title = "Phát triển (ngắn hạn)"
+allow = ["any"]
+durations = ["8h", "1d"]
+internet_via_vpn = true
+lock_exempt = true
+
+[templates.dev]
+title = "Phát triển"
+allow = ["any"]
+durations = ["7d", "30d"]
+internet_via_vpn = true
+lock_exempt = true
