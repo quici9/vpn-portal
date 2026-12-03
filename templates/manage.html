@@ -39,10 +39,26 @@
       <span class="muted">kể từ bây giờ</span>
       <button class="btn primary" type="submit" {% if locked %}disabled{% endif %}>Gia hạn</button>
     </form>
-    <p class="hint">Tối đa {{ max_label }} với phạm vi này, và không quá ngày hết hạn của chứng chỉ ({{ client.cert_expires|when }}).</p>
+    <p class="hint">Tối đa {{ max_label }} với phạm vi này, và không quá ngày hết hạn của chứng chỉ ({{ client.cert_expires|when }}).
+      Muốn dài hơn: cấp lại chứng chỉ.</p>
     {% else %}
-    <p class="card-text">Profile rất rộng (Internet qua VPN hoặc toàn quyền) không gia hạn được: khi cần, tạo profile mới.</p>
+    <p class="card-text">Profile rất rộng (Internet qua VPN hoặc toàn quyền) không gia hạn được: dùng «Cấp lại chứng chỉ» bên dưới.</p>
     {% endif %}
+  </section>
+
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("refresh-cw") }}Cấp lại chứng chỉ</div>
+    <p class="card-text">Khi chứng chỉ sắp hết hạn ({{ client.cert_expires|when }}) hoặc mất file cấu hình. Giữ tên, quyền và link này;
+      bạn nhận file và mật khẩu mới. Chứng chỉ cũ bị thu hồi ngay, máy đang kết nối rớt cho tới khi nhập file mới.</p>
+    <form class="inline-form" method="post" action="{{ url_for('manage_reissue', token=token) }}"
+          data-confirm="Cấp lại chứng chỉ? Chứng chỉ cũ bị thu hồi ngay, máy đang dùng sẽ rớt cho tới khi nhập file mới.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <span class="muted">Dùng</span>
+      <input class="input mono" type="number" name="amount" min="1" value="{{ reissue_days }}" aria-label="Số lượng">
+      <select class="input" name="unit" aria-label="Đơn vị"><option value="d">ngày</option><option value="h">giờ</option></select>
+      <button class="btn" type="submit" {% if locked %}disabled{% endif %}>{{ icon("refresh-cw", "sm") }}Cấp lại</button>
+    </form>
+    <p class="hint">Tối đa {{ max_label }} với phạm vi này.</p>
   </section>
 
   <section class="glass secret-card">

@@ -3,14 +3,17 @@
 {% block title %}Profile {{ issued.client.name }} đã sẵn sàng{% endblock %}
 {% block page_class %}narrow{% endblock %}
 {% block body %}
-{% set access = issued.client.access %}
 <section class="done">
   <div class="done-mark">{{ icon("check") }}</div>
-  <h1>Profile «{{ issued.client.name }}» đã sẵn sàng</h1>
+  <h1>{% if reissued %}Đã cấp lại chứng chỉ cho «{{ issued.client.name }}»{% else %}Profile «{{ issued.client.name }}» đã sẵn sàng{% endif %}</h1>
   <div class="meta">{{ breadth_badge(access) }}<span>Hết hạn {{ issued.client.expires_at|when }}</span></div>
 </section>
 
 <div class="stack">
+  {% if reissued %}
+  <div class="alert warn" role="status">{{ icon("triangle-alert") }}<span>Chứng chỉ cũ đã bị thu hồi: máy đang dùng file cũ sẽ không kết nối được nữa.
+    Tải file mới bên dưới, nhập vào ứng dụng OpenVPN (xoá profile cũ trong ứng dụng) và dùng mật khẩu mới.</span></div>
+  {% endif %}
   <section class="glass secret-card accent-edge">
     <div class="card-title">{{ icon("key-round") }}Mật khẩu kết nối<span class="once">{{ icon("eye", "sm") }}Chỉ hiện một lần</span></div>
     <div class="secret-row">
@@ -26,6 +29,7 @@
     <p class="secret-row"><a class="btn primary lg block" href="{{ url_for('download', token=issued.token) }}" data-download>{{ icon("download") }}Tải {{ issued.client.name }}.ovpn</a></p>
   </section>
 
+  {% if issued.manage_token %}
   <section class="glass secret-card">
     <div class="card-title">{{ icon("link") }}Link quản lý profile<span class="once">{{ icon("eye", "sm") }}Chỉ hiện một lần</span></div>
     {% set mlink = url_for('manage', token=issued.manage_token) %}
@@ -36,6 +40,7 @@
     <p class="card-text">Lưu link này lại: mở nó để xem hạn, gia hạn hoặc thu hồi profile mà không cần hỏi quản trị.
       Ai có link đều làm được những việc đó, nên đừng gửi cho người khác.</p>
   </section>
+  {% endif %}
 
   <section class="glass secret-card">
     <div class="card-title">{{ icon("monitor-smartphone") }}Kết nối trong 3 bước</div>
@@ -60,5 +65,6 @@
 
   {{ root_certs(policy) }}
 </div>
-<p class="section"><a class="backlink" href="{{ url_for('index') }}">{{ icon("arrow-left", "sm") }}Tạo profile khác</a></p>
+<p class="section">{% if back %}<a class="backlink" href="{{ back }}">{{ icon("arrow-left", "sm") }}Quay lại profile</a>
+  {% else %}<a class="backlink" href="{{ url_for('index') }}">{{ icon("arrow-left", "sm") }}Tạo profile khác</a>{% endif %}</p>
 {% endblock %}

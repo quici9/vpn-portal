@@ -60,7 +60,7 @@
     <div class="glass pad">
       <div class="card-title">{{ icon("calendar-clock") }}Gia hạn</div>
       {% if a.breadth() == "full" %}
-      <p class="card-text">Profile toàn quyền không gia hạn được: tạo profile mới khi cần.</p>
+      <p class="card-text">Profile rất rộng (Internet qua VPN hoặc toàn quyền) không gia hạn được: dùng «Cấp lại chứng chỉ» bên dưới.</p>
       {% else %}
       <form class="inline-form section" method="post" action="{{ url_for('admin_renew', name=client.name) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -69,8 +69,23 @@
         <select class="input" name="unit" aria-label="Đơn vị"><option value="d">ngày</option><option value="h">giờ</option></select>
         <button class="btn" type="submit">Gia hạn</button>
       </form>
-      <p class="hint">Tối đa {{ max_label }} với phạm vi này, và không quá ngày hết hạn của chứng chỉ.</p>
+      <p class="hint">Tối đa {{ max_label }} với phạm vi này, và không quá ngày hết hạn của chứng chỉ ({{ client.cert_expires|when }}).
+        Muốn dài hơn: cấp lại chứng chỉ.</p>
       {% endif %}
+    </div>
+    <div class="glass pad">
+      <div class="card-title">{{ icon("refresh-cw") }}Cấp lại chứng chỉ</div>
+      <p class="card-text section">Chứng chỉ hiện tại hết hạn {{ client.cert_expires|when }}. Cấp lại giữ tên, IP, quyền và ghi chú;
+        người dùng nhận file và mật khẩu mới. Chứng chỉ cũ bị thu hồi ngay: máy đang kết nối rớt cho tới khi nhập file mới.</p>
+      <form class="inline-form section" method="post" action="{{ url_for('admin_reissue', name=client.name) }}"
+            data-confirm="Cấp lại chứng chỉ cho {{ client.name }}? Chứng chỉ cũ bị thu hồi ngay, máy đang dùng sẽ rớt.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <span class="muted">Dùng</span>
+        <input class="input mono" type="number" name="amount" min="1" value="{{ reissue_days }}" aria-label="Số lượng">
+        <select class="input" name="unit" aria-label="Đơn vị"><option value="d">ngày</option><option value="h">giờ</option></select>
+        <button class="btn" type="submit">{{ icon("refresh-cw", "sm") }}Cấp lại</button>
+      </form>
+      <p class="hint">Tối đa {{ max_label }} với phạm vi này.</p>
     </div>
     <div class="glass pad">
       <div class="card-title">{{ icon("lock-open") }}Khi khóa khẩn cấp</div>

@@ -164,5 +164,25 @@ check  "our jump is rule 1 of FORWARD again" sh -c "docker compose exec -T vpn i
 check  "our jump is rule 1 of INPUT again" sh -c "docker compose exec -T vpn iptables -S INPUT | sed -n 2p | grep -q 'VPNP-IN'"
 check  "audit has every kind of change" sh -c "docker compose exec -T vpn python3 -c \"import sqlite3,sys; d=sqlite3.connect('/var/lib/vpn-portal/registry.db'); a={r[0] for r in d.execute('SELECT action FROM audit')}; sys.exit(0 if {'issue','renew','revoke','expired','lock','unlock','reconcile','download','change-access','register','migrate','lock-exempt'} <= a else 1)\""
 
+section "12. reissue: same profile, new certificate; the old file stops working"
+cp state/client/legacy-dev.ovpn state/client/legacy-dev-old.ovpn
+ip_before="$(vpn python3 -c "import sqlite3; print(sqlite3.connect('/var/lib/vpn-portal/registry.db').execute(\"SELECT ip FROM clients WHERE name='legacy-dev' AND state='active'\").fetchone()[0])" | tr -d '\r')"
+out="$(portal reissue legacy-dev 20d 2>&1)" && ok "reissued" || { bad "reissue"; echo "$out"; }
+vpn cat "$(printf '%s\n' "$out" | sed -n 's/^file: //p')" > state/client/legacy-dev.ovpn
+pw="$(printf '%s\n' "$out" | sed -n 's/^password: //p')"
+for _ in $(seq 1 10); do online legacy-dev || break; sleep 1; done
+refuse "the device on the old certificate was cut" online legacy-dev
+cli sh -c 'pkill openvpn; true'; sleep 1
+cli openvpn --config /profiles/legacy-dev-old.ovpn --log /tmp/old.log --daemon
+sleep 8
+refuse "the old file is refused" online legacy-dev
+start_client legacy-dev "$pw" && ok "the new file connects" || bad "new file connect"
+[ "$(tun_ip)" = "$ip_before/24" ] && ok "same address $ip_before" || bad "address $(tun_ip) (was $ip_before)"
+check  "same access: the other host" http "http://$OTHER/"
+refuse "full access is still not renewable (reissue instead)" portal renew legacy-dev 25d
+check  "a narrow profile reissued" portal reissue t-web 30d
+check  "and renewable past its old certificate" portal renew t-web 200d
+check  "reissue in the audit" sh -c "docker compose exec -T vpn python3 -c \"import sqlite3,sys; d=sqlite3.connect('/var/lib/vpn-portal/registry.db'); sys.exit(0 if d.execute(\\\"SELECT count(*) FROM audit WHERE action='reissue'\\\").fetchone()[0]==2 else 1)\""
+
 printf '\n%d passed, %d failed\n' "$pass" "$failed"
 [ "$failed" = 0 ]

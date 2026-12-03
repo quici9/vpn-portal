@@ -22,6 +22,7 @@ không, và dùng bao lâu. Dành cho máy chủ cài bằng
 - **Trang quản trị:** tổng quan, danh sách lọc được (cả "lâu không dùng"), thao tác hàng loạt
   (gia hạn, thu hồi), xuất CSV, trang chi tiết từng profile (sửa quyền, ghi chú, gia hạn, miễn
   khóa, link cho người dùng, thu hồi, gói bị chặn, lịch sử), quản lý mẫu điền nhanh.
+- **Cấp lại chứng chỉ** (admin hoặc người dùng): giữ tên, IP, quyền; file và mật khẩu mới.
 - **Người tạo tự quản lý:** sau khi tạo, người dùng nhận một link riêng để xem hạn, gia hạn
   trong giới hạn, sửa ghi chú và thu hồi profile của mình, không cần đăng nhập. Sổ chỉ giữ
   băm SHA-256 của link.

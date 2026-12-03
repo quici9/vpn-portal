@@ -912,3 +912,49 @@ def test_owner_link_note_and_last_seen(portal, monkeypatch):
     assert portal.touch_seen() and portal.reg.by_name("a").last_seen is not None
     portal.revoke("a", actor="t")
     assert portal.by_manage_token(new) is None                     # the link ends with the profile
+
+
+# ---------------------------------------------------------------- names shown, reissue
+def test_official_names_are_shown_with_their_address(policy):
+    shown = policy.with_names(acc("192.168.1.26 tcp/443"))
+    assert shown.summary() == ["192.168.1.26 · TCP 443 · app.lan"]
+    # an own name and a network stay as they are
+    assert policy.with_names(acc("192.168.1.26 tcp/443 web.lan")).targets[0].name == "web.lan"
+    assert policy.with_names(acc("192.168.1.0/24 tcp/22")).targets[0].name is None
+
+
+def test_reissue_keeps_the_profile_and_renews_the_certificate(portal):
+    from vpnportal.lifecycle import PortalError
+    first = portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="t",
+                         note="Kế toán")
+    c = portal.reg.by_name("a")
+    portal.reg.set_certificate(c.id, now() + timedelta(days=2), now() + timedelta(days=2), "01")
+    with pytest.raises(PortalError, match="Cấp lại chứng chỉ"):
+        portal.renew("a", 24 * 30, actor="t")
+    again = portal.reissue("a", 24 * 60, actor="t")
+    c2 = portal.reg.by_name("a")
+    assert (c2.id, c2.ip, c2.note) == (c.id, c.ip, "Kế toán") and c2.has_manage_link
+    assert (c2.cert_expires - now()).days >= 364 and 59 <= (c2.expires_at - now()).days <= 60
+    assert again.password != first.password and again.path.exists() and not first.path.exists()
+    assert [d["token"] for d in portal.reg.downloads()] == [again.token]
+    portal.renew("a", 24 * 90, actor="t")                    # renewable again
+    assert portal.reg.db.execute("SELECT count(*) FROM audit WHERE action='reissue'").fetchone()[0] == 1
+    # a full profile gets a certificate as long as it lives
+    portal.issue(name="b", access=acc(everything=True), hours=8, actor="t", via="cli", origin="t")
+    portal.reissue("b", 24 * 30, actor="t")
+    assert 29 <= (portal.reg.by_name("b").cert_expires - now()).days <= 30
+    with pytest.raises(PortalError):
+        portal.reissue("b", 24 * 31, actor="t")
+    with pytest.raises(PortalError, match="Không có"):
+        portal.reissue("nobody", 24, actor="t")
+
+
+def test_a_reissued_file_left_untaken_does_not_end_the_profile(portal):
+    portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web", origin="t")
+    portal.reg.db.execute("UPDATE clients SET created_at=? WHERE name='a'",
+                          ((now() - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),))
+    portal.reissue("a", 24 * 30, actor="t")
+    portal.reg.db.execute("UPDATE downloads SET expires_at=?", ((now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),))
+    found = {f.kind for f in portal.reconcile(fix=True)}
+    assert "old-download" in found and "never-downloaded" not in found
+    assert portal.reg.by_name("a").state == "active"

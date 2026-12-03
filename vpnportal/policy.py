@@ -402,6 +402,17 @@ class Policy:
                     f"{format_duration(limit)}.")
         return None
 
+    def with_names(self, access: Access) -> Access:
+        """The access as users experience it: a single address that has an official name
+        in [names] is answered by that name for every profile, so it is shown with it."""
+        by_addr: dict = {}
+        for n, a in sorted(self.names.items()):
+            by_addr.setdefault(a, n)
+        targets = tuple(replace(t, name=by_addr[t.net.network_address])
+                        if t.host and not t.name and t.net.network_address in by_addr else t
+                        for t in access.targets)
+        return replace(access, targets=targets)
+
     def dns_domains(self, extra_names: list[str] = ()) -> list[str]:
         """Top-level domains asked through the VPN (split DNS)."""
         return sorted(set(self.domains) | {n.rsplit(".", 1)[-1] for n in [*self.names, *extra_names]})

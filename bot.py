@@ -132,7 +132,7 @@ async def getvpn(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except PortalError as e:
         await msg.edit_text(str(e))
         return
-    lines = "\n".join(f"• {x}" for x in access.summary())
+    lines = "\n".join(f"• {x}" for x in p.policy.with_names(access).summary())
     try:
         with open(issued.path, "rb") as f:
             await context.bot.send_document(
@@ -167,7 +167,7 @@ async def myvpn(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     out = []
     for c in mine:
-        a = p.access_of(c)
+        a = p.shown_access(c)
         out.append(f"• {c.name} — {a.label()}, {describe_expiry(c)} (tới {c.expires_at:%d/%m/%Y %H:%M} UTC)\n  "
                    + "; ".join(a.summary()))
     await reply(update, "\n".join(out))

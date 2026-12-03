@@ -256,7 +256,9 @@
     const bits = [addr];
     if (t.proto === "all") bits.push("mọi cổng");
     else bits.push(t.ports ? `${PROTO_LABEL[t.proto]} ${t.ports.replace(/\s+/g, "").replace(/,/g, ", ")}` : `${PROTO_LABEL[t.proto]} mọi cổng`);
-    if (t.name) bits.push(t.name);
+    // an address with an official name is answered by it for everyone (as on the server)
+    const official = t.name ? null : Object.keys(policy.names || {}).sort().find((n) => policy.names[n] === addr);
+    if (t.name || official) bits.push(t.name || official);
     return bits.join(" · ");
   }
 

@@ -263,6 +263,12 @@ class Registry:
         return list(self.db.execute("SELECT * FROM audit WHERE client=? ORDER BY id DESC LIMIT ?",
                                     (name, limit)))
 
+    def set_certificate(self, client_id: int, expires_at: datetime, cert_expires: datetime,
+                        serial: str | None) -> None:
+        """After a new certificate for the same profile."""
+        self.db.execute("UPDATE clients SET expires_at=?, cert_expires=?, cert_serial=?, reminded_at=NULL"
+                        " WHERE id=?", (iso(expires_at), iso(cert_expires), serial, client_id))
+
     def set_note(self, client_id: int, note: str | None) -> None:
         self.db.execute("UPDATE clients SET note=? WHERE id=?", (note, client_id))
 

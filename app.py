@@ -173,7 +173,7 @@ def _state(policy: pol.Policy, *, name="", rows=None, internet=False, everything
     max_h = policy.max_hours(access) if breadth != "none" else policy.max_days["narrow"] * 24
     hours = hours if hours is not None else 30 * 24
     use_days = hours % 24 == 0
-    reach = access.summary() if breadth != "none" else []
+    reach = policy.with_names(access).summary() if breadth != "none" else []
     if reach and not access.everything:
         reach = reach + ["Mọi nơi khác: bị chặn"]
     return {
@@ -254,8 +254,17 @@ def create():
         return again(str(e))
     log.info("issued %s (%s) for %s", name, access.breadth(), ip)
     # Rendered directly, not via a redirect: the password is never stored anywhere.
+    return _render_issued(p, issued)
+
+
+def _render_issued(p: Portal, issued, reissued: bool = False, back: str | None = None):
+    """The one-time page (password, file, owner's link). Rendered directly, never stored."""
+    access = p.shown_access(issued.client)
+    names = sorted(n for n, a in p.policy.names.items()
+                   if any(t.net.network_address == a or a in t.net for t in access.targets) or access.everything)
+    names = sorted(set(names) | set(access.names()))
     return render_template("issued.html", issued=issued, ttl=p.policy.ovpn_ttl_hours, policy=p.policy,
-                           names=sorted(set(p.policy.names) | set(access.names())))
+                           access=access, names=names, reissued=reissued, back=back)
 
 
 @app.get("/d/<token>")
@@ -361,7 +370,7 @@ def admin_dashboard():
                       for cid, d in drops).most_common(8),
         findings=p.reconcile(fix=False, actor=f"web:{client_ip()}"),
         ended=p.reg.recent_ended(20), audit=p.reg.audit_log(60), describe_expiry=describe_expiry,
-        describe_seen=describe_seen, is_idle=is_idle, idle_days=IDLE_DAYS,
+        describe_seen=describe_seen, is_idle=is_idle, idle_days=IDLE_DAYS, shown=p.shown_access,
         idle=sum(1 for c in clients if is_idle(c, c.name in online)))
 
 
@@ -373,7 +382,7 @@ def admin_profile(name):
     if c is None:
         flash(f"Không có profile «{name}» đang hiệu lực.", "error")
         return redirect(url_for("admin_dashboard"))
-    a = p.access_of(c)
+    a = p.shown_access(c)
     state = _state(p.policy, name=c.name, rows=[t.to_dict() for t in a.targets], internet=a.internet,
                    everything=a.everything, preset=None)
     return _render_profile(p, c, state)
@@ -387,7 +396,8 @@ def _render_profile(p: Portal, c, state, status: int = 200, new_link: str | None
         "admin_profile.html", client=c, state=state, policy=p.policy, policy_client=p.policy.to_client(),
         session_=sess.get(c.name), drops=mine, history=p.reg.audit_for(c.name, 40), locked=p.is_locked,
         default_access=p.policy.default, describe_expiry=describe_expiry, new_link=new_link,
-        seen=describe_seen(c, c.name in sess), note_limit=NOTE_LIMIT,
+        seen=describe_seen(c, c.name in sess), note_limit=NOTE_LIMIT, shown=p.shown_access(c),
+        reissue_days=_reissue_default_days(p, p.access_of(c)),
         max_label=format_duration(p.policy.max_hours(p.access_of(c)))), status
 
 
@@ -486,11 +496,12 @@ def _owner(token: str):
 def manage(token: str):
     p, c = _owner(token)
     sess = {s.name: s for s in (openvpn.sessions(SETTINGS) or [])}
-    a = p.access_of(c)
+    a = p.shown_access(c)
     return render_template("manage.html", client=c, access=a, token=token, locked=p.is_locked, policy=p.policy,
                            online=c.name in sess, seen=describe_seen(c, c.name in sess),
                            describe_expiry=describe_expiry, note_limit=NOTE_LIMIT,
-                           max_label=format_duration(p.policy.max_hours(a)), renewable=a.breadth() != "full")
+                           max_label=format_duration(p.policy.max_hours(a)), renewable=a.breadth() != "full",
+                           reissue_days=_reissue_default_days(p, a))
 
 
 def _owner_action(token: str, fn, ok: str, back: bool = True):
@@ -535,6 +546,37 @@ def manage_revoke(token: str):
     return redirect(url_for("index"))
 
 
+def _reissue_default_days(p: Portal, access) -> int:
+    """What the reissue form proposes: the longest the breadth allows, 30 days for full."""
+    return min(p.policy.max_days[access.breadth()], 365)
+
+
+@app.post("/m/<token>/reissue")
+def manage_reissue(token: str):
+    ip = client_ip()
+    if _hit(_rate, ip, RATE_WINDOW) > RATE_MAX:
+        abort(429)
+    p, c = _owner(token)
+    try:
+        issued = p.reissue(c.name, _hours_from_form(request.form), actor=f"owner:{ip}")
+    except PortalError as e:
+        flash(str(e), "error")
+        return redirect(url_for("manage", token=token))
+    return _render_issued(p, issued, reissued=True, back=url_for("manage", token=token))
+
+
+@app.post("/admin/p/<name>/reissue")
+def admin_reissue(name):
+    admin_required()
+    p = portal()
+    try:
+        issued = p.reissue(name, _hours_from_form(request.form), actor=f"web-admin:{client_ip()}")
+    except PortalError as e:
+        flash(str(e), "error")
+        return redirect(url_for("admin_profile", name=name) if p.reg.by_name(name) else url_for("admin_dashboard"))
+    return _render_issued(p, issued, reissued=True, back=url_for("admin_profile", name=name))
+
+
 # ------------------------------------------------------------------ admin: more
 @app.post("/admin/p/<name>/note")
 def admin_note(name):
@@ -553,7 +595,7 @@ def admin_link(name):
         flash(str(e), "error")
         return redirect(url_for("admin_dashboard"))
     c = p.reg.by_name(name)
-    a = p.access_of(c)
+    a = p.shown_access(c)
     state = _state(p.policy, name=c.name, rows=[t.to_dict() for t in a.targets], internet=a.internet,
                    everything=a.everything, preset=None)
     resp, status = _render_profile(p, c, state, new_link=url_for("manage", token=token))
@@ -618,7 +660,7 @@ def admin_export():
     w.writerow(["profile", "quyen", "vao_duoc", "ip_vpn", "tao_luc", "tao_qua", "het_han",
                 "lan_ket_noi_cuoi", "mien_khoa", "ghi_chu"])
     for c in p.reg.active():
-        a = p.access_of(c)
+        a = p.shown_access(c)
         seen = "dang ket noi" if c.name in online else (f"{c.last_seen:%Y-%m-%d %H:%M}Z" if c.last_seen else "")
         w.writerow([_csv_cell(x) for x in (
             c.name, a.label(), "; ".join(a.summary()), c.ip, f"{c.created_at:%Y-%m-%d %H:%M}Z", c.created_via,

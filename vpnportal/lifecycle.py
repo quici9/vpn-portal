@@ -422,10 +422,64 @@ class Portal:
                 new_exp = c.cert_expires
                 if new_exp <= c.expires_at:
                     raise PortalError(f"Chứng chỉ của profile này hết hạn lúc {c.cert_expires:%d/%m/%Y %H:%M} UTC: "
-                                      "không gia hạn thêm được, hãy tạo profile mới.")
+                                      "không gia hạn thêm được. Dùng «Cấp lại chứng chỉ» (giữ tên, địa chỉ, quyền).")
             self.reg.set_expiry(c.id, new_exp)
             self.reg.audit(actor, "renew", name, f"hours={hours} until={new_exp:%Y-%m-%d %H:%M}Z")
             return self.reg.by_id(c.id)
+
+    def shown_access(self, client: Client) -> Access:
+        """For display: with the official names the resolver answers for its addresses."""
+        return self.policy.with_names(self.access_of(client))
+
+    def reissue(self, name: str, hours: int, *, actor: str) -> Issued:
+        """A new certificate for the same profile (name, address, access, note): for a
+        certificate near its end, or a lost file. OpenVPN allows one valid certificate per
+        name, so the old one is revoked first and the device is cut until the new file is
+        imported. The owner's link stays."""
+        with self.locked():
+            if self.is_locked:
+                raise PortalError("Hệ thống đang khóa khẩn cấp: tạm ngừng cấp lại chứng chỉ.")
+            c = self.reg.by_name(name)
+            if c is None:
+                raise PortalError(f"Không có profile «{name}».")
+            access = self.access_of(c)
+            problems = [msg for _, msg in self.policy.check(access)]
+            if problems:
+                raise PortalError(f"Quyền hiện tại của profile không còn hợp với chính sách ({problems[0]}): "
+                                  "sửa quyền trước rồi cấp lại.")
+            msg = self.policy.check_hours(access, hours)
+            if msg:
+                raise PortalError(msg)
+            try:
+                certs = openvpn.valid_certs(self.s)
+            except openvpn.PkiError as e:
+                log.error("reissue %s: %s", name, e)
+                raise PortalError("Máy chủ VPN đang lỗi chỉ mục chứng chỉ: tạm ngừng cấp. Báo quản trị.") from e
+            cert_days = self.cert_days(access, hours)
+            token = secrets.token_urlsafe(24)
+            path = self.s.ovpn_dir / f"{token}.ovpn"
+            password = generate_password()
+            self._drop_downloads(c.id)
+            openvpn.kill(self.s, name, "HALT")
+            try:
+                if name in certs:
+                    openvpn.revoke_client(self.s, name)
+                openvpn.add_client(self.s, name, cert_days, password, path)
+                cert = openvpn.valid_certs(self.s).get(name)
+                path.chmod(0o600)
+                self._patch_ovpn(path)
+            except Exception as e:
+                log.error("reissue %s failed: %s", name, e)
+                path.unlink(missing_ok=True)
+                self.reg.audit(actor, "reissue-failed", name, str(e)[:300])
+                raise PortalError("Không cấp lại được chứng chỉ; chứng chỉ cũ có thể đã bị thu hồi. "
+                                  "Báo quản trị kiểm tra nhật ký.") from e
+            expires = now() + timedelta(hours=hours)
+            cert_end = cert.not_after if cert else now() + timedelta(days=cert_days)
+            self.reg.set_certificate(c.id, min(expires, cert_end), cert_end, cert.serial if cert else None)
+            self.reg.add_download(token, c.id, path, now() + timedelta(hours=self.policy.ovpn_ttl_hours))
+            self.reg.audit(actor, "reissue", name, f"hours={hours} cert_days={cert_days} serial={cert.serial if cert else '?'}")
+            return Issued(self.reg.by_id(c.id), password, token, path, "")
 
     def set_note(self, name: str, note: str | None, *, actor: str) -> None:
         c = self.reg.by_name(name)
@@ -732,7 +786,9 @@ class Portal:
                     out.append(f)
                     # a web profile whose file nobody took is of no use to anyone: free its address
                     c = self.reg.by_id(d["client_id"])
-                    if not d["used_at"] and c and c.state == "active" and c.created_via == "web":
+                    # (a file from a reissue is only dropped: the profile is kept for another try)
+                    first = c is not None and d["created_at"][:16] <= (c.created_at + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M")
+                    if not d["used_at"] and c and c.state == "active" and c.created_via == "web" and first:
                         g = Finding("never-downloaded", c.name, "profile web không ai tải file trong thời hạn tải")
                         if fx("never-downloaded"):
                             self._end(c, actor=actor, state="revoked", reason="không ai tải file")

@@ -19,7 +19,7 @@
     <li>
       <span class="grow"><b>{{ pr.title }}</b> <code class="faint">{{ pr.id }}</code>
         {% if pr.description %}<br><span class="faint">{{ pr.description }}</span>{% endif %}
-        <br><span class="row-meta">{{ breadth_badge(pr.access) }}<span class="muted">{{ pr.access.summary()|join("; ") }}</span>
+        <br><span class="row-meta">{{ breadth_badge(pr.access) }}<span class="muted">{{ policy.with_names(pr.access).summary()|join("; ") }}</span>
         <span class="faint">· {{ pr.hours|dur }}{% if counts.get(pr.id) %} · {{ counts[pr.id] }} profile đang dùng{% endif %}</span></span></span>
       <form method="post" action="{{ url_for('admin_preset_move', pid=pr.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="dir" value="up">

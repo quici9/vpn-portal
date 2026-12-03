@@ -8,6 +8,7 @@
     issue NAME DURATION ACCESS...      issue a profile (prints the .ovpn path and password once)
     set-access NAME ACCESS...          change what a profile may reach
     renew NAME DURATION                extend a profile (not full access)
+    reissue NAME DURATION              new certificate, same profile (old one revoked; prints file and password once)
     revoke NAME                        revoke a profile (or an unregistered certificate)
     register NAME ACCESS...            put a certificate made by hand under an access
     lock | unlock                      emergency lock; exempt NAME on|off keeps one profile working
@@ -130,7 +131,7 @@ def main(argv: list[str]) -> int:
             return 0
         if cmd == "list":
             for c in p.reg.active():
-                a = p.access_of(c)
+                a = p.shown_access(c)
                 print(f"{c.name:28} {a.breadth():6} {c.ip!s:12} {c.expires_at:%Y-%m-%d %H:%M}Z "
                       f"({describe_expiry(c)}){' [miễn khóa]' if c.lock_exempt else ''}  {'; '.join(a.summary())}")
             print(f"locked: {'yes' if p.is_locked else 'no'}")
@@ -139,7 +140,7 @@ def main(argv: list[str]) -> int:
             c = p.reg.by_name(args[0])
             if c is None:
                 raise PortalError(f"Không có profile «{args[0]}».")
-            a = p.access_of(c)
+            a = p.shown_access(c)
             print(f"{c.name}  ip {c.ip}  {pol.BREADTH_LABEL[a.breadth()]}  "
                   f"until {c.expires_at:%Y-%m-%d %H:%M}Z ({describe_expiry(c)})  via {c.created_via} {c.created_from or ''}")
             if c.note:
@@ -158,6 +159,11 @@ def main(argv: list[str]) -> int:
             print(f"file: {issued.path}\npassword: {issued.password}\n"
                   f"owner's link: /m/{issued.manage_token}  (after the portal's address)\n"
                   f"expires: {issued.client.expires_at:%Y-%m-%d %H:%M}Z ip: {issued.client.ip}")
+            return 0
+        if cmd == "reissue" and len(args) == 2:
+            issued = p.reissue(args[0], parse_duration(args[1]), actor=actor)
+            print(f"file: {issued.path}\npassword: {issued.password}\n"
+                  f"expires: {issued.client.expires_at:%Y-%m-%d %H:%M}Z certificate: {issued.client.cert_expires:%Y-%m-%d}")
             return 0
         if cmd == "set-access" and len(args) >= 2:
             access, _ = parse_access(args[1:], p.policy)

@@ -26,6 +26,7 @@ Dữ liệu: sổ `/var/lib/vpn-portal/registry.db` (SQLite), file `.ovpn` chờ
 | Cấp profile | `sudo vpnportal issue <tên> <thời hạn> <quyền>...`. In đường dẫn file và mật khẩu **một lần** |
 | Đổi quyền | `sudo vpnportal set-access <tên> <quyền>...`: client nối lại trong vài giây với quyền mới |
 | Gia hạn | `sudo vpnportal renew <tên> <thời hạn>` (không áp dụng cho toàn quyền / Internet qua VPN) |
+| Cấp lại chứng chỉ | `sudo vpnportal reissue <tên> <thời hạn>`: giữ tên, IP, quyền, ghi chú, link của người dùng; in file và mật khẩu mới một lần. Chứng chỉ cũ bị thu hồi ngay (máy đang dùng rớt tới khi nhập file mới). Dùng khi chứng chỉ sắp hết hạn (gia hạn không vượt được hạn chứng chỉ), mất file, hoặc profile toàn quyền cần dùng tiếp |
 | Thu hồi | `sudo vpnportal revoke <tên>`: client bị ngắt ngay và không kết nối lại được |
 | Đưa profile cũ vào sổ | `sudo vpnportal register <tên> <quyền>...` |
 | Miễn khóa khẩn cấp | `sudo vpnportal exempt <tên> on` (hoặc `off`) |
@@ -60,6 +61,12 @@ Trên trang quản trị (`/admin`, mật khẩu trong `/etc/vpn-portal/env`):
 - **Danh sách:** lọc "Lâu không dùng" (không kết nối quá 14 ngày, hoặc chưa từng kết nối từ khi
   có tính năng ghi nhận và profile đã tạo quá 14 ngày) để thu hồi profile bỏ quên. Lần kết nối
   cuối do timer ghi mỗi 10 phút, nên phiên ngắn hơn 10 phút có thể không được ghi.
+- **Cấp lại chứng chỉ:** trang chi tiết profile và trang của người dùng (`/m/…`) đều có. Trang
+  hiện mật khẩu và nút tải file mới một lần, như khi tạo. File cấp lại không ai tải thì chỉ bị
+  xoá, profile vẫn giữ (khác với profile mới tạo không ai tải).
+- **Tên miền hiển thị:** địa chỉ có tên trong `[names]` của `policy.toml` được hiện kèm tên đó
+  ở mọi nơi (danh sách, chi tiết, CSV, bot), vì resolver của VPN trả lời tên đó cho mọi profile
+  vào được địa chỉ. Ô "Tên miền" khi sửa quyền cũng điền sẵn tên đó.
 - **Hàng loạt:** tick các profile ở cột đầu, chọn "Gia hạn thêm" hoặc "Thu hồi". Gia hạn vẫn
   theo giới hạn của từng profile; profile không gia hạn được được báo riêng.
 - **Xuất CSV:** danh sách profile đang hiệu lực (tên, quyền, IP, ngày, lần kết nối cuối, ghi

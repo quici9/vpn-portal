@@ -63,7 +63,7 @@
         <th>Profile</th><th>Quyền</th><th>IP VPN</th><th>Hết hạn</th><th>Kết nối cuối</th><th class="num">Chặn 24h</th><th></th></tr></thead>
       <tbody>
       {% for c in clients %}
-      {% set a = c.access or default_access %}
+      {% set a = shown(c) %}
       {% set s = online.get(c.name) %}
       <tr data-row-item data-breadth="{{ a.breadth() }}" data-online="{{ '1' if s else '0' }}" data-idle="{{ '1' if is_idle(c, s) else '0' }}"
           data-text="{{ (c.name ~ ' ' ~ c.ip ~ ' ' ~ (c.note or '') ~ ' ' ~ a.summary()|join(' '))|lower }}">

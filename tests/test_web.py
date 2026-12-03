@@ -263,3 +263,33 @@ def test_root_certificates_are_offered(tmp_path, monkeypatch, web):
     assert web.get("/ca/0/other.crt").status_code == 404 and web.get("/ca/5/x.crt").status_code == 404
     with pytest.raises(P.AccessError):
         P.parse({**data, "root_certs": [{"title": "x", "file": str(f), "extra": 1}]})
+
+
+def test_reissue_from_the_owner_link_and_the_admin(site, monkeypatch):
+    from vpnportal import openvpn
+    from vpnportal.registry import now
+    from datetime import timedelta
+    made = []
+
+    def add_client(s, name, cert_days, password, output):
+        output.write_text("client\nremote vpn.example 1189 udp\n")
+        made.append((name, cert_days))
+    monkeypatch.setattr(openvpn, "add_client", add_client)
+    monkeypatch.setattr(openvpn, "revoke_client", lambda s, name: None)
+    html = site.get("/m/tok-an").get_data(as_text=True)
+    assert "Cấp lại chứng chỉ" in html and "192.168.1.26 · TCP 443 · app.lan" in html   # official name shown
+    token = csrf(site, "/m/tok-an")
+    r = site.post("/m/tok-an/reissue", data={"csrf_token": token, "amount": "30", "unit": "d"})
+    page = r.get_data(as_text=True)
+    assert r.status_code == 200 and "Đã cấp lại chứng chỉ cho «an»" in page and "Chứng chỉ cũ đã bị thu hồi" in page
+    assert "Link quản lý profile" not in page and "/m/tok-an" in page                   # same link, back to it
+    assert made == [("an", 365)]
+    assert site.get("/m/tok-an").status_code == 200                                    # the link still works
+    token = admin(site)
+    html = site.get("/admin/p/binh").get_data(as_text=True)
+    assert "Cấp lại chứng chỉ" in html and 'value="app.lan"' in html                    # name prefilled in the editor
+    r = site.post("/admin/p/binh/reissue", data={"csrf_token": token, "amount": "9999", "unit": "d"}, follow_redirects=True)
+    assert "Tối đa" in r.get_data(as_text=True) or "tối đa" in r.get_data(as_text=True)
+    r = site.post("/admin/p/binh/reissue", data={"csrf_token": token, "amount": "90", "unit": "d"})
+    assert r.status_code == 200 and "Quay lại profile" in r.get_data(as_text=True)
+    assert "app.lan" in site.get("/admin/dashboard").get_data(as_text=True)
