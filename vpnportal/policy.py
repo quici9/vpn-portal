@@ -18,6 +18,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import unicodedata
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -511,8 +512,13 @@ def _parse(data: dict) -> Policy:
         presets.append(Preset(pid, str(raw.get("title") or pid), str(raw.get("description") or ""),
                               acc, hours))
     pol = replace(pol, default=default)
-    # A quick fill that the limits no longer allow is left out (or shortened) with a
-    # warning: a policy edit must not take the page, the bot and the timer down.
+    kept, warnings = fit_presets(pol, presets)
+    return replace(pol, presets=tuple(kept), warnings=tuple(warnings))
+
+
+def fit_presets(pol: Policy, presets) -> tuple[list[Preset], list[str]]:
+    """A quick fill that the limits no longer allow is left out (or shortened) with a
+    warning: a policy edit must not take the page, the bot and the timer down."""
     kept, warnings = [], []
     for p in presets:
         problems = pol.check(p.access)
@@ -523,7 +529,25 @@ def _parse(data: dict) -> Policy:
         if hours != p.hours:
             warnings.append(f"preset {p.id}: duration set to {hours} hours by the limits")
         kept.append(replace(p, hours=hours))
-    return replace(pol, presets=tuple(kept), warnings=tuple(warnings))
+    return kept, warnings
+
+
+# Words the bot reads itself in /getvpn: a quick fill named like one would never be reached.
+BOT_WORDS = {"internet", "toanquyen", "all", "everything"}
+
+
+def preset_id_problem(pid: str) -> str | None:
+    if not PRESET_ID.fullmatch(pid or ""):
+        return "Mã chỉ gồm chữ thường không dấu, số và gạch ngang (bắt đầu bằng chữ hoặc số), tối đa 32 ký tự."
+    if pid in BOT_WORDS or DURATION.fullmatch(pid) or re.fullmatch(r"[0-9]+", pid):
+        return f"Mã «{pid}» trùng với từ khoá hoặc thời hạn của bot: chọn mã khác."
+    return None
+
+
+def clean_text(text: str | None, limit: int) -> str:
+    """One line of free text from a user: no control characters, spaces collapsed, cut to limit."""
+    text = "".join(" " if unicodedata.category(ch).startswith("C") else ch for ch in str(text or ""))
+    return " ".join(text.split())[:limit]
 
 
 def load(path: Path) -> Policy:

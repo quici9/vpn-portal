@@ -101,6 +101,7 @@ def main(argv: list[str]) -> int:
     actor = _actor()
     try:
         if cmd == "tick":
+            p.touch_seen()
             expired = p.expire_due()
             for c in p.due_reminders():
                 text = (f"Profile VPN «{c.name}» {describe_expiry(c)}, "
@@ -141,26 +142,30 @@ def main(argv: list[str]) -> int:
             a = p.access_of(c)
             print(f"{c.name}  ip {c.ip}  {pol.BREADTH_LABEL[a.breadth()]}  "
                   f"until {c.expires_at:%Y-%m-%d %H:%M}Z ({describe_expiry(c)})  via {c.created_via} {c.created_from or ''}")
+            if c.note:
+                print("  note:", c.note)
+            print("  last seen:", f"{c.last_seen:%Y-%m-%d %H:%M}Z" if c.last_seen else "not recorded")
             for line in a.summary():
                 print("  -", line)
             for r in p.reg.audit_for(c.name, 20):
                 print(f"  {r['ts']} {r['actor']:18} {r['action']:16} {r['detail'] or ''}")
             return 0
         if cmd == "issue" and len(args) >= 3:
-            access, preset = parse_access(args[2:], policy)
+            access, preset = parse_access(args[2:], p.policy)
             issued = p.issue(name=args[0], access=access, hours=parse_duration(args[1]), actor=actor,
                              via="cli", origin=actor, preset=preset)
             # the file stays in the store until downloaded once or the TTL ends
             print(f"file: {issued.path}\npassword: {issued.password}\n"
+                  f"owner's link: /m/{issued.manage_token}  (after the portal's address)\n"
                   f"expires: {issued.client.expires_at:%Y-%m-%d %H:%M}Z ip: {issued.client.ip}")
             return 0
         if cmd == "set-access" and len(args) >= 2:
-            access, _ = parse_access(args[1:], policy)
+            access, _ = parse_access(args[1:], p.policy)
             c = p.update_access(args[0], access, actor=actor)
             print(f"{c.name}: {'; '.join(access.summary())} until {c.expires_at:%Y-%m-%d %H:%M}Z")
             return 0
         if cmd == "register" and len(args) >= 2:
-            access, _ = parse_access(args[1:], policy)
+            access, _ = parse_access(args[1:], p.policy)
             c = p.register_existing(args[0], access, actor=actor)
             print(f"{c.name} -> ip {c.ip} until {c.expires_at:%Y-%m-%d}: {'; '.join(access.summary())}")
             return 0

@@ -62,13 +62,16 @@
     f.addEventListener("submit", (e) => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
 
   /* ---------------------------------------------------------------- copy */
+  // links rendered as paths become full addresses here, from the address the page was opened at
+  $$("[data-abs]").forEach((el) => { el.textContent = location.origin + el.dataset.abs; });
+  $$("[data-copy-abs]").forEach((btn) => { btn.dataset.copy = location.origin + btn.dataset.copy; });
   $$("[data-copy]").forEach((btn) => btn.addEventListener("click", async () => {
     const label = $("[data-copy-label]", btn);
     try {
       await navigator.clipboard.writeText(btn.dataset.copy);
       if (label) label.textContent = "Đã chép";
     } catch (_) {
-      const secret = $("[data-secret]");
+      const secret = $(".secret", btn.parentElement) || $("[data-secret]");
       if (secret) { const r = document.createRange(); r.selectNodeContents(secret); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
       if (label) label.textContent = "Bấm Ctrl+C";
     }
@@ -77,6 +80,45 @@
   $$("[data-download]").forEach((a) => a.addEventListener("click", () => {
     setTimeout(() => { a.classList.remove("primary"); a.lastChild.textContent = "Đã tải: file không còn trên máy chủ"; a.setAttribute("aria-disabled", "true"); }, 600);
   }));
+
+  /* ---------------------------------------------------------------- bulk actions */
+  const bulk = $("[data-bulk]");
+  if (bulk) {
+    const picks = () => $$("[data-pick]");
+    const chosen = () => picks().filter((c) => c.checked).map((c) => c.value);
+    const action = $("[data-bulk-action]", bulk);
+    const renewBox = $("[data-bulk-renew]", bulk);
+    const count = $("[data-bulk-count]", bulk);
+    const hint = count.textContent;
+    const all = $("[data-pick-all]");
+    const sync = () => {
+      const n = chosen().length;
+      count.textContent = n ? `Đã chọn ${n} profile` : hint;
+      bulk.classList.toggle("active", n > 0);
+      renewBox.hidden = action.value !== "renew";
+      if (all) {
+        const visible = picks().filter((c) => !c.closest("tr").hidden);
+        all.checked = visible.length > 0 && visible.every((c) => c.checked);
+      }
+    };
+    picks().forEach((c) => c.addEventListener("change", sync));
+    action.addEventListener("change", sync);
+    if (all) all.addEventListener("change", () => {
+      // only the rows the filter shows
+      picks().forEach((c) => { if (!c.closest("tr").hidden) c.checked = all.checked; });
+      sync();
+    });
+    bulk.addEventListener("submit", (e) => {
+      const names = chosen();
+      if (!names.length) { e.preventDefault(); count.textContent = "Chưa chọn profile nào."; return; }
+      const list = names.slice(0, 12).join(", ") + (names.length > 12 ? `, … (${names.length})` : "");
+      const what = action.value === "revoke" ? "Thu hồi" : "Gia hạn";
+      const tail = action.value === "revoke" ? " Không hoàn tác được." : "";
+      if (!confirm(`${what} ${names.length} profile: ${list}?${tail}`)) e.preventDefault();
+    });
+    bulk.sync = sync;
+    sync();
+  }
 
   /* ---------------------------------------------------------------- admin table */
   const table = $("[data-table]");
@@ -88,13 +130,15 @@
       const q = (search.value || "").trim().toLowerCase();
       let shown = 0;
       $$("[data-row-item]", table).forEach((tr) => {
-        const okScope = scope === "all" || (scope === "online" ? tr.dataset.online === "1" : tr.dataset.breadth === scope);
+        const okScope = scope === "all" || (scope === "online" ? tr.dataset.online === "1"
+          : scope === "idle" ? tr.dataset.idle === "1" : tr.dataset.breadth === scope);
         const ok = okScope && (!q || tr.dataset.text.includes(q));
         tr.hidden = !ok;
         if (ok) shown++;
       });
       const none = $("[data-no-match]");
       if (none) none.hidden = shown > 0;
+      if (bulk && bulk.sync) bulk.sync();
     };
     search.addEventListener("input", apply);
     scopes.forEach((b) => b.addEventListener("click", () => {

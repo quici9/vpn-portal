@@ -8,13 +8,15 @@
 {% if locked %}<div class="lock-banner" role="alert">{{ icon("octagon-alert") }}<span>Đang khóa khẩn cấp: không cấp profile mới; chỉ profile miễn khóa còn vào được.</span></div>{% endif %}
 {% if not sessions_known %}<div class="alert warn">{{ icon("triangle-alert") }}<span>Không đọc được trạng thái kết nối: management socket của OpenVPN không trả lời.</span></div>{% endif %}
 
-<div class="kpis">
+<div class="kpis five">
   <div class="glass kpi"><div class="label">{{ icon("shield-check", "sm") }}Đang hiệu lực</div><div class="value">{{ clients|length }}</div>
     <div class="note">{{ by_breadth.narrow }} hẹp · {{ by_breadth.wide }} rộng · {{ by_breadth.full }} rất rộng</div></div>
   <div class="glass kpi live"><div class="label">{{ icon("activity", "sm") }}Đang kết nối</div><div class="value">{{ online|length }}</div>
     <div class="note">{{ "trên " ~ clients|length ~ " profile" if sessions_known else "không rõ" }}</div></div>
   <div class="glass kpi {% if expiring %}attention{% endif %}"><div class="label">{{ icon("hourglass", "sm") }}Hết hạn trong 3 ngày</div><div class="value">{{ expiring }}</div>
     <div class="note">tự thu hồi khi hết hạn</div></div>
+  <div class="glass kpi {% if idle %}attention{% endif %}"><div class="label">{{ icon("clock", "sm") }}Lâu không dùng</div><div class="value">{{ idle }}</div>
+    <div class="note">không kết nối quá {{ idle_days }} ngày</div></div>
   <div class="glass kpi {% if drops_total %}attention{% endif %}"><div class="label">{{ icon("ban", "sm") }}Bị chặn 24 giờ</div><div class="value">{{ drops_total }}</div>
     <div class="note">lần thử vào nơi không được phép</div></div>
 </div>
@@ -33,25 +35,47 @@
         <button type="button" class="chip" aria-pressed="false" data-scope="narrow">Hẹp</button>
         <button type="button" class="chip" aria-pressed="false" data-scope="wide">Rộng</button>
         <button type="button" class="chip" aria-pressed="false" data-scope="full">Rất rộng</button>
+        <button type="button" class="chip" aria-pressed="false" data-scope="idle">Lâu không dùng</button>
       </div>
+      <span class="spacer"></span>
+      <a class="btn sm ghost" href="{{ url_for('admin_export') }}">{{ icon("sheet", "sm") }}Xuất CSV</a>
     </div>
     {% if clients %}
+    <form class="bulk-bar" id="bulk" method="post" action="{{ url_for('admin_bulk') }}" data-bulk>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <span class="muted" data-bulk-count>Chọn profile ở cột đầu để gia hạn hoặc thu hồi nhiều profile một lần.</span>
+      <span class="spacer"></span>
+      <select class="input" name="action" aria-label="Thao tác" data-bulk-action>
+        <option value="renew">Gia hạn thêm</option>
+        <option value="revoke">Thu hồi</option>
+      </select>
+      <span class="bulk-renew" data-bulk-renew>
+        <input class="input mono" type="number" name="amount" min="1" value="30" aria-label="Số lượng">
+        <select class="input" name="unit" aria-label="Đơn vị"><option value="d">ngày</option><option value="h">giờ</option></select>
+      </span>
+      <button class="btn sm" type="submit" data-bulk-submit>Áp dụng</button>
+    </form>
+    {% endif %}
+    {% if clients %}
     <div class="table-wrap">
-    <table class="data" data-table>
-      <thead><tr><th>Profile</th><th>Quyền</th><th>IP VPN</th><th>Hết hạn</th><th class="num">Bị chặn 24h</th><th></th></tr></thead>
+    <table class="data compact" data-table>
+      <thead><tr><th class="pick"><input type="checkbox" aria-label="Chọn tất cả profile đang hiện" data-pick-all></th>
+        <th>Profile</th><th>Quyền</th><th>IP VPN</th><th>Hết hạn</th><th>Kết nối cuối</th><th class="num">Chặn 24h</th><th></th></tr></thead>
       <tbody>
       {% for c in clients %}
       {% set a = c.access or default_access %}
       {% set s = online.get(c.name) %}
-      <tr data-row-item data-breadth="{{ a.breadth() }}" data-online="{{ '1' if s else '0' }}"
-          data-text="{{ (c.name ~ ' ' ~ c.ip ~ ' ' ~ a.summary()|join(' '))|lower }}">
+      <tr data-row-item data-breadth="{{ a.breadth() }}" data-online="{{ '1' if s else '0' }}" data-idle="{{ '1' if is_idle(c, s) else '0' }}"
+          data-text="{{ (c.name ~ ' ' ~ c.ip ~ ' ' ~ (c.note or '') ~ ' ' ~ a.summary()|join(' '))|lower }}">
+        <td class="pick"><input type="checkbox" name="names" value="{{ c.name }}" form="bulk" aria-label="Chọn {{ c.name }}" data-pick></td>
         <td><div class="who"><span class="dot {% if s %}on pulse{% endif %}" title="{{ 'Đang kết nối' if s else 'Không kết nối' }}"></span>
           <span><a href="{{ url_for('admin_profile', name=c.name) }}">{{ c.name }}</a>
-          <small>{% if s %}từ {{ s.real_address.split(':')[0] if ':' in s.real_address else s.real_address }}{% else %}{{ c.created_via }}{% if c.lock_exempt %} · miễn khóa{% endif %}{% endif %}</small></span></div></td>
+          <small>{% if c.note %}<span class="note-text" title="{{ c.note }}">{{ c.note }}</span>{% elif s %}từ {{ s.real_address.split(':')[0] if ':' in s.real_address else s.real_address }}{% else %}{{ c.created_via }}{% endif %}{% if c.lock_exempt %} · miễn khóa{% endif %}</small></span></div></td>
         <td><div class="access-cell">{{ breadth_badge(a) }}
           {% set lines = a.summary() %}<span class="summary" title="{{ lines|join('\n') }}">{{ lines[0] }}{% if lines|length > 1 %} <span class="faint">+{{ lines|length - 1 }}</span>{% endif %}</span></div></td>
         <td class="mono nowrap">{{ c.ip }}</td>
         <td class="nowrap">{{ describe_expiry(c) }}<br><small class="faint">{{ c.expires_at|when }}</small></td>
+        <td class="nowrap {% if is_idle(c, s) %}idle{% endif %}">{{ describe_seen(c, s) }}</td>
         <td class="num">{{ drops_by_client.get(c.id, 0) or "–" }}</td>
         <td class="num"><a class="icon-btn" href="{{ url_for('admin_profile', name=c.name) }}" aria-label="Chi tiết {{ c.name }}" title="Chi tiết">{{ icon("chevron-right") }}</a></td>
       </tr>

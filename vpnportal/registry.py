@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS clients (
     access        TEXT,                   -- policy.Access as JSON (NULL: from a legacy template)
     lock_exempt   INTEGER NOT NULL DEFAULT 0,
     preset        TEXT,                   -- quick fill it started from, for display only
-    cert_serial   TEXT                    -- serial of the certificate issued or registered
+    cert_serial   TEXT,                   -- serial of the certificate issued or registered
+    note          TEXT,                   -- who uses it / what for (free text from the user)
+    last_seen     TEXT,                   -- last time a session of it was seen
+    manage_hash   TEXT                    -- sha256 of the owner's private management link
 );
 CREATE UNIQUE INDEX IF NOT EXISTS clients_active_name ON clients(name) WHERE state = 'active';
 CREATE UNIQUE INDEX IF NOT EXISTS clients_active_ip ON clients(ip) WHERE state = 'active';
@@ -54,11 +57,24 @@ CREATE TABLE IF NOT EXISTS audit (
     client  TEXT,
     detail  TEXT
 );
+CREATE TABLE IF NOT EXISTS presets (
+    id           TEXT PRIMARY KEY,
+    title        TEXT NOT NULL,
+    description  TEXT NOT NULL DEFAULT '',
+    access       TEXT NOT NULL,           -- policy.Access as JSON
+    hours        INTEGER NOT NULL,
+    position     INTEGER NOT NULL DEFAULT 0,
+    updated_at   TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS clients_manage ON clients(manage_hash) WHERE manage_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
 );
 """
+
+
+SCHEMA_VERSION = 4
 
 
 def now() -> datetime:
@@ -94,6 +110,9 @@ class Client:
     preset: str | None = None
     access_error: str | None = None   # stored access that could not be read: default applies
     cert_serial: str | None = None
+    note: str | None = None
+    last_seen: datetime | None = None
+    has_manage_link: bool = False
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Client":
@@ -118,6 +137,7 @@ class Client:
             end_reason=r["end_reason"],
             access=access, access_error=error,
             lock_exempt=bool(r["lock_exempt"]), preset=r["preset"], cert_serial=r["cert_serial"],
+            note=r["note"], last_seen=opt(r["last_seen"]), has_manage_link=bool(r["manage_hash"]),
         )
 
 
@@ -138,15 +158,17 @@ class Registry:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         exists = self.db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='clients'").fetchone()
-        if exists and version < 3:
+        if exists and version < SCHEMA_VERSION:
             # 1 (templates) -> 2 (per-profile access) -> 3 (certificate serial)
+            # -> 4 (note, last seen, owner's link; quick fills in the register)
             cols = {r[1] for r in self.db.execute("PRAGMA table_info(clients)")}
             for col, decl in (("access", "TEXT"), ("lock_exempt", "INTEGER NOT NULL DEFAULT 0"),
-                              ("preset", "TEXT"), ("cert_serial", "TEXT")):
+                              ("preset", "TEXT"), ("cert_serial", "TEXT"), ("note", "TEXT"),
+                              ("last_seen", "TEXT"), ("manage_hash", "TEXT")):
                 if col not in cols:
                     self.db.execute(f"ALTER TABLE clients ADD COLUMN {col} {decl}")
         self.db.executescript(SCHEMA)
-        self.db.execute("PRAGMA user_version = 3")
+        self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
         self.db.close()
@@ -184,19 +206,21 @@ class Registry:
     def add(self, *, name: str, access: Access, ip: ipaddress.IPv4Address, expires_at: datetime,
             cert_expires: datetime | None, created_via: str, created_from: str | None,
             tg_user_id: int | None = None, preset: str | None = None,
-            lock_exempt: bool = False) -> Client:
+            lock_exempt: bool = False, note: str | None = None, manage_hash: str | None = None) -> Client:
         cur = self.db.execute(
             "INSERT INTO clients (name, template, ip, state, created_at, expires_at, cert_expires,"
-            " created_via, created_from, tg_user_id, access, lock_exempt, preset)"
-            " VALUES (?,?,?,'active',?,?,?,?,?,?,?,?,?)",
+            " created_via, created_from, tg_user_id, access, lock_exempt, preset, note, manage_hash)"
+            " VALUES (?,?,?,'active',?,?,?,?,?,?,?,?,?,?,?)",
             (name, access.breadth(), str(ip), iso(now()), iso(expires_at),
              iso(cert_expires) if cert_expires else None, created_via, created_from, tg_user_id,
-             access.to_json(), int(lock_exempt), preset))
+             access.to_json(), int(lock_exempt), preset, note, manage_hash))
         return self.by_id(cur.lastrowid)
 
     def end(self, client_id: int, state: str, reason: str) -> None:
         assert state in ("revoked", "expired")
-        self.db.execute("UPDATE clients SET state=?, ended_at=?, end_reason=? WHERE id=? AND state='active'",
+        # the owner's link dies with the profile
+        self.db.execute("UPDATE clients SET state=?, ended_at=?, end_reason=?, manage_hash=NULL"
+                        " WHERE id=? AND state='active'",
                         (state, iso(now()), reason, client_id))
 
     def set_access(self, client_id: int, access: Access) -> None:
@@ -238,6 +262,61 @@ class Registry:
     def audit_for(self, name: str, limit: int = 50) -> list[sqlite3.Row]:
         return list(self.db.execute("SELECT * FROM audit WHERE client=? ORDER BY id DESC LIMIT ?",
                                     (name, limit)))
+
+    def set_note(self, client_id: int, note: str | None) -> None:
+        self.db.execute("UPDATE clients SET note=? WHERE id=?", (note, client_id))
+
+    def set_manage_hash(self, client_id: int, digest: str | None) -> None:
+        self.db.execute("UPDATE clients SET manage_hash=? WHERE id=?", (digest, client_id))
+
+    def by_manage_hash(self, digest: str) -> Client | None:
+        r = self.db.execute("SELECT * FROM clients WHERE state='active' AND manage_hash=?", (digest,)).fetchone()
+        return Client.from_row(r) if r else None
+
+    def touch_seen(self, names: list[str]) -> None:
+        """Profiles with a session right now."""
+        if names:
+            marks = ",".join("?" * len(names))
+            self.db.execute(f"UPDATE clients SET last_seen=? WHERE state='active' AND name IN ({marks})",
+                            (iso(now()), *names))
+
+    # ---- quick fills ----
+    def preset_rows(self) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM presets ORDER BY position, id"))
+
+    def save_preset(self, pid: str, title: str, description: str, access: Access, hours: int,
+                    replaces: str | None = None) -> None:
+        """Insert or update; `replaces` renames an existing quick fill, keeping its place."""
+        old = replaces or pid
+        row = self.db.execute("SELECT position FROM presets WHERE id=?", (old,)).fetchone()
+        position = row[0] if row else (self.db.execute("SELECT coalesce(max(position), -1) + 1 FROM presets").fetchone()[0])
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if old != pid:
+                self.db.execute("DELETE FROM presets WHERE id=?", (old,))
+            self.db.execute(
+                "INSERT INTO presets (id, title, description, access, hours, position, updated_at)"
+                " VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,"
+                " description=excluded.description, access=excluded.access, hours=excluded.hours,"
+                " updated_at=excluded.updated_at",
+                (pid, title, description, access.to_json(), hours, position, iso(now())))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def delete_preset(self, pid: str) -> bool:
+        return self.db.execute("DELETE FROM presets WHERE id=?", (pid,)).rowcount == 1
+
+    def move_preset(self, pid: str, delta: int) -> None:
+        ids = [r["id"] for r in self.preset_rows()]
+        if pid not in ids:
+            return
+        i = ids.index(pid)
+        j = max(0, min(len(ids) - 1, i + delta))
+        ids.insert(j, ids.pop(i))
+        for pos, x in enumerate(ids):
+            self.db.execute("UPDATE presets SET position=? WHERE id=?", (pos, x))
 
     def set_expiry(self, client_id: int, expires_at: datetime) -> None:
         self.db.execute("UPDATE clients SET expires_at=?, reminded_at=NULL WHERE id=?",

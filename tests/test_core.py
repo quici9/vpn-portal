@@ -198,7 +198,7 @@ def test_registry_upgrades_a_version_1_database(settings):
     reg = Registry(settings.db_path)
     (c,) = reg.active()
     assert c.name == "dev1" and c.access is None and c.lock_exempt is False
-    assert reg.db.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert reg.db.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 def test_legacy_template_to_access(tmp_path):
@@ -853,3 +853,62 @@ def test_a_foreign_ccd_file_blocks_the_name(portal):
     with pytest.raises(PortalError, match="đang được dùng"):
         portal.issue(name="ops", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="cli", origin="t")
     assert "written by hand" in (portal.s.ccd_dir / "ops").read_text()
+
+
+# ---------------------------------------------------------------- notes, owner's links, quick fills
+def test_quick_fills_are_imported_once_then_kept_in_the_register(settings, policy, portal):
+    from vpnportal import lifecycle
+    ids = [p.id for p in portal.policy.presets]
+    assert ids == [p.id for p in policy.presets] and ids          # imported from the file
+    portal.delete_preset(ids[0], actor="t")
+    again = lifecycle.Portal(settings, policy, portal.reg)         # the file still lists it
+    assert [p.id for p in again.policy.presets] == ids[1:]
+
+
+def test_quick_fill_save_rename_move_and_checks(portal):
+    from vpnportal import lifecycle
+    from vpnportal.lifecycle import PortalError
+    portal.save_preset("db", "Cơ sở\x00 dữ liệu\n", "", acc("192.168.1.40 tcp/5432"), 30 * 24, actor="t")
+    p = lifecycle.Portal(portal.s, portal.policy, portal.reg)
+    got = p.policy.preset("db")
+    assert got.title == "Cơ sở dữ liệu" and got.hours == 720 and [x.id for x in p.policy.presets][-1] == "db"
+    portal.save_preset("pg", "Postgres", "", acc("192.168.1.40 tcp/5432"), 24, actor="t", replaces="db")
+    portal.move_preset("pg", -10, actor="t")
+    p = lifecycle.Portal(portal.s, portal.policy, portal.reg)
+    assert p.policy.preset("db") is None and p.policy.presets[0].id == "pg"
+    for pid, msg in (("internet", "trùng"), ("30d", "trùng"), ("-bad", "chữ thường"), ("ssh", "Đã có")):
+        with pytest.raises(PortalError, match=msg):
+            portal.save_preset(pid, "x", "", acc("192.168.1.40 tcp/22"), 24, actor="t")
+    with pytest.raises(PortalError, match="ngoài phạm vi"):
+        portal.save_preset("far", "x", "", acc("10.9.9.9 tcp/22"), 24, actor="t")
+    with pytest.raises(PortalError, match="tối đa"):
+        portal.save_preset("long", "x", "", acc(everything=True), 365 * 24, actor="t")
+    with pytest.raises(PortalError, match="tên hiển thị"):
+        portal.save_preset("empty", " \n", "", acc("192.168.1.40 tcp/22"), 24, actor="t")
+
+
+def test_unreadable_quick_fill_is_skipped_with_a_warning(portal):
+    from vpnportal import lifecycle
+    portal.reg.db.execute("INSERT INTO presets (id, title, access, hours, updated_at) VALUES ('bad','x','{nope',24,'x')")
+    p = lifecycle.Portal(portal.s, portal.policy, portal.reg)
+    assert p.policy.preset("bad") is None and any("bad" in w for w in p.policy.warnings)
+
+
+def test_owner_link_note_and_last_seen(portal, monkeypatch):
+    from vpnportal.lifecycle import manage_digest
+    issued = portal.issue(name="a", access=acc("192.168.1.26 tcp/443"), hours=24, actor="t", via="web",
+                          origin="1.2.3.4", note="  Anh A\tphòng 3 =cmd\x07 ")
+    assert issued.manage_token and portal.by_manage_token(issued.manage_token).name == "a"
+    row = portal.reg.db.execute("SELECT note, manage_hash FROM clients WHERE name='a'").fetchone()
+    assert row[0] == "Anh A phòng 3 =cmd" and row[1] == manage_digest(issued.manage_token)
+    assert issued.manage_token not in str(list(portal.reg.db.execute("SELECT * FROM clients")))
+    assert portal.by_manage_token("x" * 43) is None and portal.by_manage_token("x" * 500) is None
+    new = portal.new_manage_link("a", actor="t")
+    assert portal.by_manage_token(issued.manage_token) is None and portal.by_manage_token(new).name == "a"
+    portal.set_note("a", "x" * 500, actor="t")
+    assert len(portal.reg.by_name("a").note) == 120
+    sess = openvpn.Session("a", "1.2.3.4:5", "10.8.0.2", now(), 0, 0)
+    monkeypatch.setattr(openvpn, "sessions", lambda s: [sess])
+    assert portal.touch_seen() and portal.reg.by_name("a").last_seen is not None
+    portal.revoke("a", actor="t")
+    assert portal.by_manage_token(new) is None                     # the link ends with the profile

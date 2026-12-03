@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, breadth_badge, access_editor, preview %}
+{% block title %}Điền nhanh — Quản trị VPN{% endblock %}
+{% block brand_sub %}Quản trị{% endblock %}
+{% block brand_href %}{{ url_for('admin_dashboard') }}{% endblock %}
+{% block topbar_right %}{% include "_admin_top.html" %}{% endblock %}
+{% block body %}
+<div class="page-head">
+  <div>
+    <h1>Điền nhanh</h1>
+    <p>Mẫu quyền có sẵn trên trang tạo profile và trong bot (<code>/getvpn &lt;mã&gt;</code>). Người dùng chọn mẫu rồi vẫn sửa được.</p>
+  </div>
+</div>
+
+<section class="glass">
+  {% if policy.presets %}
+  <ul class="list preset-list">
+    {% for pr in policy.presets %}
+    <li>
+      <span class="grow"><b>{{ pr.title }}</b> <code class="faint">{{ pr.id }}</code>
+        {% if pr.description %}<br><span class="faint">{{ pr.description }}</span>{% endif %}
+        <br><span class="row-meta">{{ breadth_badge(pr.access) }}<span class="muted">{{ pr.access.summary()|join("; ") }}</span>
+        <span class="faint">· {{ pr.hours|dur }}{% if counts.get(pr.id) %} · {{ counts[pr.id] }} profile đang dùng{% endif %}</span></span></span>
+      <form method="post" action="{{ url_for('admin_preset_move', pid=pr.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="dir" value="up">
+        <button class="icon-btn" type="submit" aria-label="Đưa {{ pr.title }} lên" title="Lên" {% if loop.first %}disabled{% endif %}>{{ icon("arrow-up") }}</button>
+      </form>
+      <form method="post" action="{{ url_for('admin_preset_move', pid=pr.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="dir" value="down">
+        <button class="icon-btn" type="submit" aria-label="Đưa {{ pr.title }} xuống" title="Xuống" {% if loop.last %}disabled{% endif %}>{{ icon("arrow-down") }}</button>
+      </form>
+      <a class="icon-btn" href="{{ url_for('admin_presets', edit=pr.id) }}#editor" aria-label="Sửa {{ pr.title }}" title="Sửa">{{ icon("pencil") }}</a>
+      <form method="post" action="{{ url_for('admin_preset_delete', pid=pr.id) }}" data-confirm="Xoá mẫu «{{ pr.title }}»? Profile đã tạo từ mẫu này không bị ảnh hưởng.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="icon-btn danger" type="submit" aria-label="Xoá {{ pr.title }}" title="Xoá">{{ icon("trash-2") }}</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">{{ icon("sparkles") }}<b>Chưa có mẫu nào</b>Trang tạo profile sẽ không hiện mục Điền nhanh cho tới khi có mẫu.</div>
+  {% endif %}
+  {% if policy.warnings %}
+  <div class="panel-head"><span class="faint">{{ policy.warnings|join("; ") }}</span></div>
+  {% endif %}
+</section>
+
+<form method="post" action="{{ url_for('admin_preset_save') }}" class="builder section" id="editor" data-builder data-mode="preset" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="replaces" value="{{ meta.replaces }}">
+  <div class="glass">
+    <section class="step">
+      <div class="step-head"><span class="step-num">{{ icon("pencil", "sm") if meta.replaces else icon("plus", "sm") }}</span>
+        <div><h2>{{ "Sửa mẫu «" ~ meta.title ~ "»" if meta.replaces else "Thêm mẫu mới" }}</h2>
+          <p>Tên hiển thị và mô tả ngắn hiện trên nút; mã dùng trong bot.</p></div></div>
+      <div class="preset-meta">
+        <label><span class="field-label">Tên hiển thị</span>
+          <input class="input" name="title" value="{{ meta.title }}" maxlength="60" required placeholder="vd: Xem web nội bộ"></label>
+        <label><span class="field-label">Mã</span>
+          <input class="input mono" name="id" value="{{ meta.id }}" maxlength="32" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="vd: web-noibo" spellcheck="false" autocomplete="off"></label>
+        <label class="wide"><span class="field-label">Mô tả <span class="faint">(tuỳ chọn)</span></span>
+          <input class="input" name="description" value="{{ meta.description }}" maxlength="160" placeholder="vd: Chỉ trang web, cổng 443"></label>
+      </div>
+    </section>
+    <section class="step">
+      <div class="step-head"><span class="step-num">{{ icon("shield-check", "sm") }}</span>
+        <div><h2>Quyền</h2><p>Dùng mẫu khác làm điểm bắt đầu nếu muốn.</p></div></div>
+      {{ access_editor(state, policy) }}
+    </section>
+    <section class="step">
+      <div class="step-head"><span class="step-num">{{ icon("hourglass", "sm") }}</span>
+        <div><h2>Thời hạn gợi ý</h2><p>Điền sẵn vào ô thời hạn khi chọn mẫu.</p></div></div>
+      <div class="duration">
+        <input class="input mono{% if state.duration_error %} invalid{% endif %}" type="number" name="amount" min="1" max="99999" value="{{ state.amount }}" aria-label="Thời hạn" data-amount>
+        <div class="segmented" role="radiogroup" aria-label="Đơn vị">
+          <label><input type="radio" name="unit" value="h" {% if state.unit == "h" %}checked{% endif %} data-unit><span>giờ</span></label>
+          <label><input type="radio" name="unit" value="d" {% if state.unit == "d" %}checked{% endif %} data-unit><span>ngày</span></label>
+        </div>
+      </div>
+      <p class="limit-note{% if state.duration_error %} over{% endif %}" data-limit-note>{{ icon("hourglass", "sm") }}<span>{{ state.duration_error or state.limit_note }}</span></p>
+      <p class="section">
+        <button class="btn primary" type="submit">{{ icon("check") }}{{ "Lưu thay đổi" if meta.replaces else "Thêm mẫu" }}</button>
+        {% if meta.replaces %}<a class="btn ghost" href="{{ url_for('admin_presets') }}">Huỷ</a>{% endif %}
+      </p>
+    </section>
+  </div>
+  <aside class="aside">
+    <div class="glass preview">{{ preview(state, policy, "Mẫu này mở") }}</div>
+  </aside>
+</form>
+<script type="application/json" id="policy-data">{{ policy_client|tojson }}</script>
+{% endblock %}

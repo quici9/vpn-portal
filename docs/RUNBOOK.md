@@ -10,7 +10,7 @@ vụ). `sudo vpnportal help` liệt kê đủ. Mọi thao tác, từ trang web, 
 |---|---|---|
 | `vpn-portal-web` | trang cấp profile và trang quản trị, `127.0.0.1:5000` sau nginx | `journalctl -u vpn-portal-web` |
 | `vpn-portal-bot` | bot Telegram | `journalctl -u vpn-portal-bot` |
-| `vpn-portal-tick.timer` | mỗi 10 phút: hết hạn, nhắc, dọn file đã tải, sửa vị trí luật tường lửa | `journalctl -u vpn-portal-tick` |
+| `vpn-portal-tick.timer` | mỗi 10 phút: ghi lần kết nối cuối, hết hạn, nhắc, dọn file đã tải, sửa vị trí luật tường lửa | `journalctl -u vpn-portal-tick` |
 | `vpn-portal-sync` | dựng lại tường lửa, tệp ccd, cấu hình DNS từ sổ (lúc khởi động và sau `iptables-openvpn`) | `journalctl -u vpn-portal-sync` |
 | `vpn-portal-dns` | dnsmasq chỉ trên `tun0`, chỉ trả lời tên trong `[names]` | `journalctl -u vpn-portal-dns` |
 
@@ -50,10 +50,35 @@ bằng `set-access`.
 | `"192.168.1.10 tcp/22,80"`, `"192.168.1.5 udp/53"` | nhiều cổng; UDP |
 | `"192.168.1.0/24"` | cả dải, mọi cổng |
 | `192.168.1.26:443@app.lan` | cách viết ngắn (như trong bot) |
-| `preset:web-app` | một mẫu điền nhanh trong `policy.toml` |
+| `preset:web-app` | một mẫu điền nhanh (trang quản trị, mục Điền nhanh) |
 | `--internet`, `--everything` | Internet qua VPN; toàn quyền |
 
 `<thời hạn>`: `8h`, `30d`, hoặc số ngày. Tối đa theo độ rộng (mục 3).
+
+Trên trang quản trị (`/admin`, mật khẩu trong `/etc/vpn-portal/env`):
+
+- **Danh sách:** lọc "Lâu không dùng" (không kết nối quá 14 ngày, hoặc chưa từng kết nối từ khi
+  có tính năng ghi nhận và profile đã tạo quá 14 ngày) để thu hồi profile bỏ quên. Lần kết nối
+  cuối do timer ghi mỗi 10 phút, nên phiên ngắn hơn 10 phút có thể không được ghi.
+- **Hàng loạt:** tick các profile ở cột đầu, chọn "Gia hạn thêm" hoặc "Thu hồi". Gia hạn vẫn
+  theo giới hạn của từng profile; profile không gia hạn được được báo riêng.
+- **Xuất CSV:** danh sách profile đang hiệu lực (tên, quyền, IP, ngày, lần kết nối cuối, ghi
+  chú), mở được bằng Excel. Ô bắt đầu bằng `=`, `+`, `-`, `@` được thêm dấu `'` để bảng tính
+  không chạy nó như công thức. Mỗi lần xuất ghi vào nhật ký.
+- **Ghi chú:** ai dùng, để làm gì; người dùng nhập lúc tạo hoặc trên trang của họ, quản trị sửa
+  trên trang chi tiết.
+- **Link cho người dùng:** mỗi profile tạo từ trang web có một link riêng (`/m/...`) hiện một lần
+  sau khi tạo. Ai có link đều xem, gia hạn (trong giới hạn), sửa ghi chú, thu hồi được profile
+  đó. Người dùng mất link hoặc profile tạo trước khi có tính năng này: trang chi tiết, "Tạo
+  link"/"Cấp link mới" (link cũ hết hiệu lực ngay). Link chết khi profile hết hạn hoặc bị thu
+  hồi. Khi khóa khẩn cấp, link không gia hạn được. Sổ chỉ giữ băm của link; nhật ký của
+  `vpn-portal-web` che phần mã (`/m/…`). Nhật ký truy cập của nginx
+  (`/var/log/nginx/access.log`, đọc được bởi root và nhóm `adm`) vẫn ghi đủ đường dẫn: đừng
+  cho người không phải quản trị vào nhóm `adm`, hoặc tắt `access_log` cho site này.
+- **Điền nhanh:** thêm, sửa, đổi thứ tự, xoá mẫu. Mẫu nằm trong sổ, được kiểm như một profile
+  (phạm vi, thời hạn). Mã của mẫu dùng trong bot: `/getvpn <mã>`. Xoá mẫu không ảnh hưởng
+  profile đã tạo từ mẫu đó. `[[presets]]` trong `policy.toml` chỉ được nhập **một lần**, lần đầu
+  portal chạy; sau đó sửa tệp không còn tác dụng.
 
 Người dùng Telegram: `/getvpn` (hướng dẫn), `/getvpn 30d 192.168.1.26:443@app.lan`,
 `/getvpn web-app`, `/myvpn`, `/renew <tên>`, `/revoke <tên>` (chỉ profile của chính họ). Nhắc
@@ -63,14 +88,14 @@ hết hạn gửi trước `reminder_days` ngày.
 
 ```bash
 sudo nano /etc/vpn-portal/policy.toml
-sudo vpnportal check-policy      # kiểm tra, in cảnh báo (mẫu điền nhanh bị bỏ hoặc rút ngắn)
+sudo vpnportal check-policy      # kiểm tra tệp, in cảnh báo
 sudo vpnportal sync              # áp dụng: tường lửa, tệp ccd, DNS
 ```
 
 Trang web, bot và timer đọc tệp mỗi lần dùng. Nếu một lần sửa làm tệp hỏng, chúng chạy tiếp
 với bản tốt gần nhất (`/var/lib/vpn-portal/policy.last-good.toml`) và ghi lỗi vào nhật ký dịch
-vụ: sửa lại tệp rồi `check-policy`. Mẫu điền nhanh không còn hợp với giới hạn mới thì bị bỏ
-qua hoặc rút ngắn thời hạn, kèm cảnh báo, chứ không làm hỏng cả tệp.
+vụ: sửa lại tệp rồi `check-policy`. Mẫu điền nhanh không còn hợp với giới hạn mới thì bị ẩn
+hoặc rút ngắn thời hạn, kèm cảnh báo trên trang Điền nhanh, chứ không làm hỏng cả trang.
 
 - `scope.networks`: dải người dùng được mở. Thu hẹp dải không tự thu hồi profile đã cấp nằm
   ngoài dải mới: xem `vpnportal list` và sửa từng cái bằng `set-access`.

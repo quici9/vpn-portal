@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, breadth_badge %}
+{% block title %}Profile {{ client.name }}{% endblock %}
+{% block page_class %}narrow{% endblock %}
+{% block body %}
+<section class="done manage-head">
+  <h1>{{ client.name }}</h1>
+  <div class="meta">{{ breadth_badge(access) }}
+    {% if online %}<span class="badge ok"><span class="dot on"></span>Đang kết nối</span>{% endif %}
+    <span>{{ describe_expiry(client)|capitalize }} · {{ client.expires_at|when }}</span></div>
+</section>
+{% if locked %}<div class="lock-banner" role="alert">{{ icon("octagon-alert") }}<span>Hệ thống đang khóa khẩn cấp: tạm ngừng gia hạn.</span></div>{% endif %}
+
+<div class="stack">
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("shield-check") }}Vào được</div>
+    <ul class="reach">
+      {% for line in access.summary() %}<li>{{ icon("circle-check", "sm") }}<span>{{ line }}</span></li>{% endfor %}
+      {% if not access.everything %}<li class="blocked">{{ icon("ban", "sm") }}<span>Mọi nơi khác bị chặn{% if not access.internet %}; Internet vẫn đi đường riêng của máy{% endif %}.</span></li>{% endif %}
+    </ul>
+    <dl class="kv section">
+      <dt>IP VPN</dt><dd class="mono">{{ client.ip }}</dd>
+      <dt>Lần kết nối cuối</dt><dd>{{ seen }}</dd>
+      <dt>Tạo lúc</dt><dd>{{ client.created_at|when }}</dd>
+    </dl>
+    <p class="card-text">Muốn đổi nơi được vào: tạo profile mới rồi thu hồi profile này, hoặc nhờ quản trị.</p>
+  </section>
+
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("calendar-clock") }}Gia hạn</div>
+    {% if renewable %}
+    <form class="inline-form" method="post" action="{{ url_for('manage_renew', token=token) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <span class="muted">Dùng tiếp</span>
+      <input class="input mono" type="number" name="amount" min="1" value="30" aria-label="Số lượng">
+      <select class="input" name="unit" aria-label="Đơn vị"><option value="d">ngày</option><option value="h">giờ</option></select>
+      <span class="muted">kể từ bây giờ</span>
+      <button class="btn primary" type="submit" {% if locked %}disabled{% endif %}>Gia hạn</button>
+    </form>
+    <p class="hint">Tối đa {{ max_label }} với phạm vi này, và không quá ngày hết hạn của chứng chỉ ({{ client.cert_expires|when }}).</p>
+    {% else %}
+    <p class="card-text">Profile rất rộng (Internet qua VPN hoặc toàn quyền) không gia hạn được: khi cần, tạo profile mới.</p>
+    {% endif %}
+  </section>
+
+  <section class="glass secret-card">
+    <div class="card-title">{{ icon("sticky-note") }}Ghi chú</div>
+    <form class="note-form" method="post" action="{{ url_for('manage_note', token=token) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input class="input" name="note" value="{{ client.note or '' }}" maxlength="{{ note_limit }}" autocomplete="off"
+             placeholder="Ai dùng, để làm gì" aria-label="Ghi chú">
+      <button class="btn" type="submit">Lưu</button>
+    </form>
+    <p class="hint">Quản trị thấy ghi chú này trong danh sách profile.</p>
+  </section>
+
+  <section class="glass secret-card danger-zone">
+    <div class="card-title">{{ icon("circle-x") }}Thu hồi</div>
+    <p class="card-text">Không dùng nữa thì thu hồi để trả lại địa chỉ: máy đang kết nối bị ngắt ngay, chứng chỉ không dùng lại được, link này hết hiệu lực.</p>
+    <form class="section" method="post" action="{{ url_for('manage_revoke', token=token) }}" data-confirm="Thu hồi profile {{ client.name }}? Không hoàn tác được.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn danger" type="submit">{{ icon("trash-2") }}Thu hồi profile</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

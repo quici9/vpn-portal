@@ -25,6 +25,10 @@
       </div>
       {% if state.name_error %}<p class="error-text">{{ icon("triangle-alert", "sm") }}<span>{{ state.name_error }}</span></p>
       {% else %}<p class="hint">Chữ không dấu, số, dấu gạch dưới hoặc gạch ngang.</p>{% endif %}
+      <div class="input-icon note-field">{{ icon("sticky-note") }}
+        <input class="input" name="note" value="{{ state.note }}" maxlength="120" autocomplete="off"
+               placeholder="Ghi chú (tuỳ chọn): ai dùng, để làm gì" aria-label="Ghi chú">
+      </div>
     </section>
 
     <section class="step">

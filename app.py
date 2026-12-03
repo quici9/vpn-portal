@@ -4,7 +4,10 @@ the admin pages manage profiles. Runs behind nginx on 127.0.0.1:5000."""
 
 from __future__ import annotations
 
+import csv
 import hmac
+import io
+import re
 import logging
 import os
 import secrets
@@ -13,18 +16,34 @@ from collections import Counter
 from datetime import timedelta
 from io import BytesIO
 
-from flask import (Flask, abort, flash, jsonify, redirect, render_template, request,
+from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template, request,
                    send_file, session, url_for)
 from flask_wtf.csrf import CSRFError, CSRFProtect
 
 from vpnportal import config, openvpn, policy as pol
-from vpnportal.lifecycle import (Portal, PortalError, access_from_form, describe_expiry, name_problem,
-                                 recent_drops)
+from vpnportal.lifecycle import (NOTE_LIMIT, Portal, PortalError, access_from_form, describe_expiry,
+                                 name_problem, recent_drops)
 from vpnportal.policy import BREADTH_LABEL, AccessError, format_duration
 from vpnportal.registry import now
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("vpnportal.web")
+_TOKEN_PATH = re.compile(r"/(m|d)/[A-Za-z0-9_-]+")
+
+
+class _RedactTokens(logging.Filter):
+    """Request lines in the service log must not carry working owner's links or download
+    tokens: anyone who can read the journal could otherwise use them."""
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            record.args = tuple(_TOKEN_PATH.sub(r"/\1/…", a) if isinstance(a, str) else a
+                                for a in (record.args if isinstance(record.args, tuple) else (record.args,)))
+        if isinstance(record.msg, str):
+            record.msg = _TOKEN_PATH.sub(r"/\1/…", record.msg)
+        return True
+
+
+logging.getLogger("werkzeug").addFilter(_RedactTokens())
 
 SETTINGS = config.load()
 app = Flask(__name__)
@@ -45,6 +64,7 @@ RATE_MAX = int(os.environ.get("RATE_LIMIT_MAX", "10"))
 RATE_WINDOW = int(os.environ.get("RATE_LIMIT_WINDOW", "600"))
 _rate: dict[str, list[float]] = {}
 _failed: dict[str, list[float]] = {}
+_manage_miss: dict[str, list[float]] = {}
 
 
 def portal() -> Portal:
@@ -111,6 +131,30 @@ def _when(dt) -> str:
     return dt.strftime("%d/%m/%Y %H:%M") + " UTC" if dt else "–"
 
 
+IDLE_DAYS = 14
+
+
+def describe_seen(c, online: bool = False) -> str:
+    if online:
+        return "Đang kết nối"
+    if c.last_seen is None:
+        return "Chưa ghi nhận"
+    d = now() - c.last_seen
+    if d < timedelta(hours=1):
+        return "Vừa xong"
+    if d < timedelta(days=1):
+        return f"{int(d.total_seconds() // 3600)} giờ trước"
+    return f"{d.days} ngày trước"
+
+
+def is_idle(c, online: bool = False) -> bool:
+    """No session seen for IDLE_DAYS (or never, on a profile at least that old)."""
+    if online:
+        return False
+    since = c.last_seen or c.created_at
+    return now() - since > timedelta(days=IDLE_DAYS)
+
+
 # ------------------------------------------------------------------ form state
 def _state(policy: pol.Policy, *, name="", rows=None, internet=False, everything=False, hours=None,
            preset=None, errors=None, name_error=None, duration_error=None) -> dict:
@@ -141,6 +185,7 @@ def _state(policy: pol.Policy, *, name="", rows=None, internet=False, everything
         "reach": reach, "max_label": format_duration(max_h),
         "limit_note": f"Phạm vi {BREADTH_LABEL.get(breadth, 'hẹp').lower()} dùng được tối đa {format_duration(max_h)}.",
         "expiry_label": _when(now() + timedelta(hours=hours)) if hours > 0 else "–",
+        "note": "",
     }
 
 
@@ -187,6 +232,7 @@ def create():
     preset = request.form.get("preset") or None
     preset = preset if p.policy.preset(preset or "") else None
     name_error = name_problem(name)
+    note = pol.clean_text(request.form.get("note"), NOTE_LIMIT)
     duration_error = p.policy.check_hours(access, hours) if not errors else None
 
     def again(msg: str | None = None):
@@ -195,6 +241,7 @@ def create():
         state = _state(p.policy, name=name, rows=rows, internet=access.internet or request.form.get("internet") == "1",
                        everything=access.everything, hours=hours, preset=preset, errors=errors,
                        name_error=name_error, duration_error=duration_error)
+        state["note"] = note
         return render_template("index.html", state=state, policy=p.policy, policy_client=p.policy.to_client(),
                                locked=p.is_locked), 422
 
@@ -202,7 +249,7 @@ def create():
         return again()
     try:
         issued = p.issue(name=name, access=access, hours=hours, actor=f"web:{ip}", via="web",
-                         origin=ip, preset=preset)
+                         origin=ip, preset=preset, note=note)
     except PortalError as e:
         return again(str(e))
     log.info("issued %s (%s) for %s", name, access.breadth(), ip)
@@ -286,8 +333,10 @@ def _drops(p: Portal):
 def admin_dashboard():
     admin_required()
     p = portal()
-    clients = p.reg.active()
     sess = openvpn.sessions(SETTINGS)
+    if sess is not None:
+        p.reg.touch_seen([x.name for x in sess])
+    clients = p.reg.active()
     online = {s.name: s for s in (sess or [])}
     drops, names = _drops(p)
     soon = now() + timedelta(days=3)
@@ -301,7 +350,9 @@ def admin_dashboard():
         drops=Counter((names.get(cid, "ngoài sổ" if cid is None else f"#{cid}"), d["dst"], d["proto"], d["dport"] or "")
                       for cid, d in drops).most_common(8),
         findings=p.reconcile(fix=False, actor=f"web:{client_ip()}"),
-        ended=p.reg.recent_ended(20), audit=p.reg.audit_log(60), describe_expiry=describe_expiry)
+        ended=p.reg.recent_ended(20), audit=p.reg.audit_log(60), describe_expiry=describe_expiry,
+        describe_seen=describe_seen, is_idle=is_idle, idle_days=IDLE_DAYS,
+        idle=sum(1 for c in clients if is_idle(c, c.name in online)))
 
 
 @app.get("/admin/p/<name>")
@@ -318,14 +369,15 @@ def admin_profile(name):
     return _render_profile(p, c, state)
 
 
-def _render_profile(p: Portal, c, state, status: int = 200):
+def _render_profile(p: Portal, c, state, status: int = 200, new_link: str | None = None):
     sess = {s.name: s for s in (openvpn.sessions(SETTINGS) or [])}
     drops, _ = _drops(p)
     mine = Counter((d["dst"], d["proto"], d["dport"] or "") for cid, d in drops if cid == c.id).most_common(10)
     return render_template(
         "admin_profile.html", client=c, state=state, policy=p.policy, policy_client=p.policy.to_client(),
         session_=sess.get(c.name), drops=mine, history=p.reg.audit_for(c.name, 40), locked=p.is_locked,
-        default_access=p.policy.default, describe_expiry=describe_expiry,
+        default_access=p.policy.default, describe_expiry=describe_expiry, new_link=new_link,
+        seen=describe_seen(c, c.name in sess), note_limit=NOTE_LIMIT,
         max_label=format_duration(p.policy.max_hours(p.access_of(c)))), status
 
 
@@ -404,6 +456,225 @@ def admin_lock():
     on = request.form.get("on") == "1"
     return _admin_action(lambda p, a: p.set_lock(on, actor=a),
                          "Đã khóa khẩn cấp." if on else "Đã mở khóa.")
+
+
+# ------------------------------------------------------------------ owner's link
+def _owner(token: str):
+    """The profile behind an owner's link, or a 404 (and a count of misses per address)."""
+    ip = client_ip()
+    if len([x for x in _manage_miss.get(ip, []) if time.time() - x < 600]) >= 30:
+        abort(429)
+    p = portal()
+    c = p.by_manage_token(token)
+    if c is None:
+        _hit(_manage_miss, ip, 600)
+        abort(Response(render_template("gone.html", manage=True), 404))
+    return p, c
+
+
+@app.get("/m/<token>")
+def manage(token: str):
+    p, c = _owner(token)
+    sess = {s.name: s for s in (openvpn.sessions(SETTINGS) or [])}
+    a = p.access_of(c)
+    return render_template("manage.html", client=c, access=a, token=token, locked=p.is_locked,
+                           online=c.name in sess, seen=describe_seen(c, c.name in sess),
+                           describe_expiry=describe_expiry, note_limit=NOTE_LIMIT,
+                           max_label=format_duration(p.policy.max_hours(a)), renewable=a.breadth() != "full")
+
+
+def _owner_action(token: str, fn, ok: str, back: bool = True):
+    p, c = _owner(token)
+    try:
+        fn(p, c, f"owner:{client_ip()}")
+        flash(ok, "success")
+    except (PortalError, AccessError, ValueError) as e:
+        flash(str(e), "error")
+    except Exception as e:  # noqa: BLE001
+        log.exception("owner action")
+        flash(f"Lỗi: {type(e).__name__}. Báo quản trị.", "error")
+    return redirect(url_for("manage", token=token) if back else url_for("index"))
+
+
+@app.post("/m/<token>/renew")
+def manage_renew(token: str):
+    hours = _hours_from_form(request.form)
+
+    def run(p, c, actor):
+        if p.is_locked:
+            raise PortalError("Hệ thống đang khóa khẩn cấp: tạm ngừng gia hạn.")
+        p.renew(c.name, hours, actor=actor)
+    return _owner_action(token, run, "Đã gia hạn.")
+
+
+@app.post("/m/<token>/note")
+def manage_note(token: str):
+    return _owner_action(token, lambda p, c, a: p.set_note(c.name, request.form.get("note"), actor=a),
+                         "Đã lưu ghi chú.")
+
+
+@app.post("/m/<token>/revoke")
+def manage_revoke(token: str):
+    p, c = _owner(token)
+    try:
+        p.revoke(c.name, actor=f"owner:{client_ip()}", reason="chủ profile thu hồi")
+        flash(f"Đã thu hồi «{c.name}». Link quản lý này không còn dùng được.", "success")
+    except PortalError as e:
+        flash(str(e), "error")
+        return redirect(url_for("manage", token=token))
+    return redirect(url_for("index"))
+
+
+# ------------------------------------------------------------------ admin: more
+@app.post("/admin/p/<name>/note")
+def admin_note(name):
+    return _admin_action(lambda p, a: p.set_note(name, request.form.get("note"), actor=a),
+                         "Đã lưu ghi chú.", url_for("admin_profile", name=name))
+
+
+@app.post("/admin/p/<name>/link")
+def admin_link(name):
+    """A new owner's link, shown once on the page (never put in a cookie)."""
+    admin_required()
+    p = portal()
+    try:
+        token = p.new_manage_link(name, actor=f"web-admin:{client_ip()}")
+    except PortalError as e:
+        flash(str(e), "error")
+        return redirect(url_for("admin_dashboard"))
+    c = p.reg.by_name(name)
+    a = p.access_of(c)
+    state = _state(p.policy, name=c.name, rows=[t.to_dict() for t in a.targets], internet=a.internet,
+                   everything=a.everything, preset=None)
+    resp, status = _render_profile(p, c, state, new_link=url_for("manage", token=token))
+    return resp, status
+
+
+BULK_MAX = 200
+
+
+@app.post("/admin/bulk")
+def admin_bulk():
+    admin_required()
+    p = portal()
+    actor = f"web-admin:{client_ip()}"
+    names = list(dict.fromkeys(request.form.getlist("names")))[:BULK_MAX]
+    action = request.form.get("action")
+    if not names:
+        flash("Chưa chọn profile nào.", "error")
+        return redirect(url_for("admin_dashboard"))
+    if action not in ("renew", "revoke"):
+        abort(400)
+    hours = _hours_from_form(request.form)
+    done, failed = [], []
+    for n in names:
+        try:
+            if p.reg.by_name(n) is None:
+                # bulk acts on the register only; a certificate outside it is revoked one by one
+                raise PortalError("không có trong sổ")
+            if action == "renew":
+                p.renew(n, hours, actor=actor)
+            else:
+                p.revoke(n, actor=actor, reason="quản trị thu hồi (hàng loạt)")
+            done.append(n)
+        except (PortalError, AccessError, ValueError) as e:
+            failed.append(f"{n}: {e}")
+        except Exception as e:  # noqa: BLE001
+            log.exception("bulk %s %s", action, n)
+            failed.append(f"{n}: lỗi {type(e).__name__}")
+    verb = "gia hạn" if action == "renew" else "thu hồi"
+    if done:
+        flash(f"Đã {verb} {len(done)} profile: {', '.join(done)}.", "success")
+    for f in failed[:10]:
+        flash(f"Không {verb} được {f}", "error")
+    if len(failed) > 10:
+        flash(f"… và {len(failed) - 10} lỗi khác.", "error")
+    return redirect(url_for("admin_dashboard"))
+
+
+def _csv_cell(v) -> str:
+    """Spreadsheets run cells that start like a formula: neutralise them (notes are user text)."""
+    v = "" if v is None else str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
+@app.get("/admin/export.csv")
+def admin_export():
+    admin_required()
+    p = portal()
+    online = {s.name for s in (openvpn.sessions(SETTINGS) or [])}
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["profile", "quyen", "vao_duoc", "ip_vpn", "tao_luc", "tao_qua", "het_han",
+                "lan_ket_noi_cuoi", "mien_khoa", "ghi_chu"])
+    for c in p.reg.active():
+        a = p.access_of(c)
+        seen = "dang ket noi" if c.name in online else (f"{c.last_seen:%Y-%m-%d %H:%M}Z" if c.last_seen else "")
+        w.writerow([_csv_cell(x) for x in (
+            c.name, a.label(), "; ".join(a.summary()), c.ip, f"{c.created_at:%Y-%m-%d %H:%M}Z", c.created_via,
+            f"{c.expires_at:%Y-%m-%d %H:%M}Z", seen, "co" if c.lock_exempt else "", c.note or "")])
+    p.reg.audit(f"web-admin:{client_ip()}", "export", None, f"{len(p.reg.active())} profile")
+    data = "\ufeff" + out.getvalue()  # BOM: Excel reads it as UTF-8
+    return Response(data, mimetype="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f"attachment; filename=vpn-profiles-{now():%Y%m%d}.csv"})
+
+
+# ------------------------------------------------------------------ admin: quick fills
+def _preset_state(p: Portal, pid: str | None):
+    pr = p.policy.preset(pid) if pid else None
+    if pr is None:
+        return _state(p.policy), {"id": "", "title": "", "description": "", "replaces": ""}
+    state = _state(p.policy, rows=[t.to_dict() for t in pr.access.targets], internet=pr.access.internet,
+                   everything=pr.access.everything, hours=pr.hours)
+    return state, {"id": pr.id, "title": pr.title, "description": pr.description, "replaces": pr.id}
+
+
+def _render_presets(p: Portal, state, meta, status=200):
+    return render_template("admin_presets.html", policy=p.policy, policy_client=p.policy.to_client(),
+                           state=state, meta=meta, locked=p.is_locked,
+                           counts=Counter(c.preset for c in p.reg.active() if c.preset)), status
+
+
+@app.get("/admin/presets")
+def admin_presets():
+    admin_required()
+    p = portal()
+    state, meta = _preset_state(p, request.args.get("edit"))
+    return _render_presets(p, state, meta)
+
+
+@app.post("/admin/presets")
+def admin_preset_save():
+    admin_required()
+    p = portal()
+    access, errors, rows = access_from_form(request.form, p.policy)
+    hours = _hours_from_form(request.form)
+    meta = {k: request.form.get(k, "") for k in ("id", "title", "description", "replaces")}
+    if not errors:
+        try:
+            p.save_preset(meta["id"], meta["title"], meta["description"], access, hours,
+                          actor=f"web-admin:{client_ip()}", replaces=meta["replaces"] or None)
+            flash(f"Đã lưu mẫu «{pol.clean_text(meta['title'], 60)}».", "success")
+            return redirect(url_for("admin_presets"))
+        except PortalError as e:
+            flash(str(e), "error")
+    state = _state(p.policy, rows=rows, internet=request.form.get("internet") == "1",
+                   everything=access.everything, hours=hours, errors=errors,
+                   duration_error=p.policy.check_hours(access, hours) if not errors else None)
+    return _render_presets(p, state, meta, 422)
+
+
+@app.post("/admin/presets/<pid>/delete")
+def admin_preset_delete(pid):
+    return _admin_action(lambda p, a: p.delete_preset(pid, actor=a), "Đã xoá mẫu.", url_for("admin_presets"))
+
+
+@app.post("/admin/presets/<pid>/move")
+def admin_preset_move(pid):
+    delta = -1 if request.form.get("dir") == "up" else 1
+    admin_required()
+    portal().move_preset(pid, delta, actor=f"web-admin:{client_ip()}")
+    return redirect(url_for("admin_presets"))
 
 
 if __name__ == "__main__":

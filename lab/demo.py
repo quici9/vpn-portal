@@ -101,6 +101,16 @@ def seed() -> None:
     (STATE / "legacy").mkdir(exist_ok=True)
     (STATE / "legacy" / "yaya.ovpn").write_text("old\n")
     p.reg.audit("web-admin:192.168.1.24", "change-access", "devops_tung_thinkpad", "wide -> wide: thêm grafana.lan")
+    # notes and last sessions, as the timer would have recorded them
+    for nm, note in (("nguyenvana_laptop", "Nguyễn Văn A, phòng vận hành"),
+                     ("tranthib_dienthoai", "Trần Thị B, trực ca đêm"),
+                     ("devops_tung_thinkpad", "Tùng, triển khai hệ thống giám sát")):
+        p.set_note(nm, note, actor="demo")
+    for nm, days in (("tranthib_dienthoai", 2), ("ketoan_pc", 23)):
+        p.reg.db.execute("UPDATE clients SET last_seen=? WHERE name=?", (iso(now() - timedelta(days=days)), nm))
+    p.reg.db.execute("UPDATE clients SET created_at=? WHERE name='monitoring_zabbix_proxy_backup_site'",
+                     (iso(now() - timedelta(days=40)),))
+    p.reg.touch_seen([x.name for x in SESSIONS])
 
 
 seed()
@@ -115,6 +125,14 @@ def demo_issued():
     issued = p.issue(name=name, access=access, hours=180 * 24, actor="demo", via="web", origin="127.0.0.1")
     return webapp.render_template("issued.html", issued=issued, ttl=p.policy.ovpn_ttl_hours,
                                   names=sorted(set(p.policy.names) | set(access.names())))
+
+
+@webapp.app.get("/demo/manage")
+def demo_manage():
+    """The owner's page of a seeded profile, through a fresh link."""
+    p = webapp.portal()
+    token = p.new_manage_link("nguyenvana_laptop", actor="demo")
+    return webapp.redirect(webapp.url_for("manage", token=token))
 
 
 if __name__ == "__main__":

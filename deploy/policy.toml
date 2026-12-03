@@ -42,6 +42,9 @@ targets = ["192.168.1.26 tcp/443"]
 "app.lan" = "192.168.1.26"
 
 # Quick fills on the page. They fill the form; users can still change everything.
+# They are managed on the admin page (Điền nhanh) and kept in the register: the ones
+# below are imported once, the first time the portal starts; later edits here are
+# ignored. Leave them out to start with none.
 [[presets]]
 id = "web-app"
 title = "Trang web nội bộ"

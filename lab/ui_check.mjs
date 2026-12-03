@@ -122,6 +122,10 @@ async function main() {
   const href = await evaluate("document.querySelector('[data-download]').getAttribute('href')");
   ok("download link is a one-time token", /^\/d\/[A-Za-z0-9_-]{30,}$/.test(href || ""));
   await shot("ui-issued");
+  const mlink = await evaluate("document.querySelector('[data-abs]').textContent");
+  ok("owner's link is shown as a full address", mlink.startsWith(BASE + "/m/") && mlink.length > BASE.length + 40, mlink);
+  ok("copy button carries the same full address",
+     await evaluate("document.querySelector('[data-copy-abs]').dataset.copy") === mlink);
   const first = await fetch(BASE + href); const second = await fetch(BASE + href);
   ok("first download 200, second 410", first.status === 200 && second.status === 410);
 
@@ -131,9 +135,30 @@ async function main() {
   await click('[data-scope="online"]');
   const online = await evaluate("[...document.querySelectorAll('[data-row-item]')].filter(r => !r.hidden).length");
   ok("online filter narrows the table", online > 0 && online < total, `${online}/${total}`);
+  await click('[data-scope="idle"]');
+  const idle = await evaluate("[...document.querySelectorAll('[data-row-item]')].filter(r => !r.hidden).length");
+  ok("idle filter narrows the table", idle > 0 && idle < total, `${idle}/${total}`);
+  await click('[data-scope="all"]');
+
+  console.log("admin: bulk selection");
+  await click('[data-scope="online"]');
+  await evaluate("(() => { const a = document.querySelector('[data-pick-all]'); a.checked = true; a.dispatchEvent(new Event('change')); return true; })()");
+  const picked = await evaluate("document.querySelectorAll('[data-pick]:checked').length");
+  ok("select all picks only the rows shown", picked === online, `${picked}/${online}`);
+  ok("bar counts the selection", (await evaluate("document.querySelector('[data-bulk-count]').textContent")) === `Đã chọn ${online} profile`);
+  await set("[data-bulk-action]", "revoke");
+  ok("revoke hides the duration fields", await evaluate("document.querySelector('[data-bulk-renew]').hidden") === true);
+  ok("chosen boxes belong to the bulk form", await evaluate("[...document.querySelectorAll('[data-pick]:checked')].every(c => c.form && c.form.id === 'bulk')"));
+  await shot("ui-admin-bulk");
   await click('[data-scope="all"]');
   await set("[data-filter]", "zzz-nothing");
   ok("no-match message", await evaluate("document.querySelector('[data-no-match]').hidden") === false);
+  console.log("admin: quick fills");
+  await go(BASE + "/admin/presets");
+  ok("quick fills are listed", await evaluate("document.querySelectorAll('.preset-list li').length") >= 1);
+  await click("[data-preset]");
+  ok("a quick fill can seed the editor", (await evaluate("document.querySelector('[name=t_addr]').value")) !== "");
+  await shot("ui-admin-presets");
   ok("no console errors anywhere", !events.some((e) => e.method === "Runtime.exceptionThrown"),
      JSON.stringify(events.filter((e) => e.method === "Runtime.exceptionThrown").map((e) => e.params.exceptionDetails.exception?.description)).slice(0, 400));
 

@@ -134,3 +134,107 @@ def test_bot_parses_requests(monkeypatch):
     assert access.everything and hours == 30 * 24
     with pytest.raises(P.AccessError):
         bot.parse_request(["example.com"], pol)
+
+
+# ---------------------------------------------------------------- owner's link, admin additions
+@pytest.fixture()
+def site(web, monkeypatch):
+    """The web client, with OpenVPN, iptables and the resolver faked, and a profile in the register."""
+    app = sys.modules["app"]
+    from vpnportal import firewall, lifecycle, openvpn, policy as P
+    from vpnportal.registry import now
+    from datetime import timedelta
+    monkeypatch.setattr(openvpn, "kill", lambda s, name, message="RESTART": False)
+    monkeypatch.setattr(openvpn, "valid_certs", lambda s: {})
+    monkeypatch.setattr(firewall, "apply", lambda *a, **k: None)
+    monkeypatch.setattr(lifecycle.Portal, "_refresh_dns", lambda self: False)
+    p = app.portal()
+    access = P.build_access([P.parse_target_text("192.168.1.26 tcp/443")])
+    for i, name in enumerate(("an", "binh")):
+        p.reg.add(name=name, access=access, ip=f"10.8.0.{2 + i}", expires_at=now() + timedelta(days=3),
+                  cert_expires=now() + timedelta(days=365), created_via="web", created_from="1.2.3.4",
+                  note="=HYPERLINK(\"http://x\")" if name == "an" else None,
+                  manage_hash=lifecycle.manage_digest(f"tok-{name}"))
+    return web
+
+
+def admin(client):
+    token = csrf(client, "/admin")
+    client.post("/admin", data={"csrf_token": token, "password": "correct horse"})
+    return csrf(client, "/admin/dashboard")
+
+
+def test_owner_page_renew_note_revoke(site):
+    r = site.get("/m/tok-an")
+    html = r.get_data(as_text=True)
+    assert r.status_code == 200 and "an" in html and "Gia hạn" in html and "Thu hồi" in html
+    assert site.get("/m/wrong").status_code == 404
+    token = csrf(site, "/m/tok-an")
+    r = site.post("/m/tok-an/renew", data={"csrf_token": token, "amount": "60", "unit": "d"}, follow_redirects=True)
+    assert "Đã gia hạn" in r.get_data(as_text=True)
+    r = site.post("/m/tok-an/renew", data={"csrf_token": token, "amount": "999", "unit": "d"}, follow_redirects=True)
+    assert "tối đa" in r.get_data(as_text=True)
+    site.post("/m/tok-an/note", data={"csrf_token": token, "note": "Anh An, phòng 3"})
+    assert "Anh An, phòng 3" in site.get("/m/tok-an").get_data(as_text=True)
+    r = site.post("/m/tok-an/revoke", data={"csrf_token": token}, follow_redirects=True)
+    assert "Đã thu hồi" in r.get_data(as_text=True)
+    assert site.get("/m/tok-an").status_code == 404
+    assert site.post("/m/tok-binh/revoke", data={}).status_code in (302, 400)   # no CSRF: refused
+    assert site.get("/m/tok-binh").status_code == 200
+
+
+def test_owner_link_guessing_is_slowed(site):
+    for i in range(30):
+        site.get(f"/m/guess{i}")
+    assert site.get("/m/tok-an").status_code == 429
+
+
+def test_admin_bulk_export_and_quick_fills(site):
+    token = admin(site)
+    html = site.get("/admin/dashboard").get_data(as_text=True)
+    assert 'name="names" value="an"' in html and "Kết nối cuối" in html and "Xuất CSV" in html
+    r = site.get("/admin/export.csv")
+    text = r.get_data(as_text=True)
+    assert r.status_code == 200 and text.startswith("﻿profile,") and "'=HYPERLINK" in text
+    r = site.post("/admin/bulk", data={"csrf_token": token, "action": "renew", "names": ["an", "binh", "nobody"],
+                                       "amount": "10", "unit": "d"}, follow_redirects=True)
+    html = r.get_data(as_text=True)
+    assert "Đã gia hạn 2 profile" in html and "nobody" in html
+    r = site.post("/admin/bulk", data={"csrf_token": token, "action": "revoke", "names": ["binh"]}, follow_redirects=True)
+    assert "Đã thu hồi 1 profile" in r.get_data(as_text=True)
+    # quick fills
+    html = site.get("/admin/presets").get_data(as_text=True)
+    assert "web-app" in html and "Thêm mẫu mới" in html
+    r = site.post("/admin/presets", data={"csrf_token": token, "id": "db", "title": "Cơ sở dữ liệu", "description": "",
+                                          "replaces": "", "t_addr": "192.168.1.40", "t_proto": "tcp", "t_ports": "5432",
+                                          "t_name": "", "amount": "30", "unit": "d"}, follow_redirects=True)
+    assert "Đã lưu mẫu" in r.get_data(as_text=True)
+    assert 'data-preset="db"' in site.get("/").get_data(as_text=True)
+    r = site.post("/admin/presets", data={"csrf_token": token, "id": "x", "title": "X", "replaces": "",
+                                          "t_addr": "10.0.0.1", "t_proto": "tcp", "t_ports": "22", "t_name": "",
+                                          "amount": "1", "unit": "d"})
+    assert r.status_code == 422 and "ngoài phạm vi" in r.get_data(as_text=True)
+    site.post("/admin/presets/web-app/delete", data={"csrf_token": token})
+    assert 'data-preset="web-app"' not in site.get("/").get_data(as_text=True)
+    # a new owner's link is shown once on the profile page
+    r = site.post("/admin/p/an/link", data={"csrf_token": token})
+    html = r.get_data(as_text=True)
+    assert r.status_code == 200 and "/m/" in html and site.get("/m/tok-an").status_code == 404
+
+
+def test_quick_fills_need_admin(site):
+    assert site.get("/admin/presets").status_code == 302
+    assert site.get("/admin/export.csv").status_code == 302
+
+
+def test_tokens_are_redacted_in_the_request_log(web):
+    import logging
+    app = sys.modules["app"]
+    rec = logging.LogRecord("werkzeug", logging.INFO, "x", 1, '%s - - [%s] "%s" %s %s',
+                            ("1.2.3.4", "now", "GET /m/abcDEF_123-x HTTP/1.1", "200", "-"), None)
+    app._RedactTokens().filter(rec)
+    line = rec.getMessage()
+    assert "abcDEF" not in line and "/m/…" in line
+    rec = logging.LogRecord("werkzeug", logging.INFO, "x", 1, "GET /d/secret123 done", None, None)
+    app._RedactTokens().filter(rec)
+    assert "secret123" not in rec.getMessage()

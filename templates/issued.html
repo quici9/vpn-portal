@@ -27,6 +27,17 @@
   </section>
 
   <section class="glass secret-card">
+    <div class="card-title">{{ icon("link") }}Link quản lý profile<span class="once">{{ icon("eye", "sm") }}Chỉ hiện một lần</span></div>
+    {% set mlink = url_for('manage', token=issued.manage_token) %}
+    <div class="secret-row">
+      <code class="secret link" data-abs="{{ mlink }}">{{ mlink }}</code>
+      <button class="btn" type="button" data-copy="{{ mlink }}" data-copy-abs>{{ icon("copy") }}<span data-copy-label>Chép</span></button>
+    </div>
+    <p class="card-text">Lưu link này lại: mở nó để xem hạn, gia hạn hoặc thu hồi profile mà không cần hỏi quản trị.
+      Ai có link đều làm được những việc đó, nên đừng gửi cho người khác.</p>
+  </section>
+
+  <section class="glass secret-card">
     <div class="card-title">{{ icon("monitor-smartphone") }}Kết nối trong 3 bước</div>
     <ol class="steps">
       <li>{{ icon("download") }}<b>Cài ứng dụng</b><span>OpenVPN Connect 3 trở lên, hoặc OpenVPN GUI 2.6 trở lên.</span></li>

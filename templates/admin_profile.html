@@ -43,10 +43,20 @@
       <dt>Chứng chỉ hết hạn</dt><dd>{{ client.cert_expires|when }}</dd>
       <dt>Tạo lúc</dt><dd>{{ client.created_at|when }}</dd>
       <dt>Tạo qua</dt><dd>{{ client.created_via }} <span class="faint">{{ client.created_from or "" }}</span></dd>
+      <dt>Kết nối cuối</dt><dd>{{ seen }}</dd>
       {% if session_ %}<dt>Lưu lượng</dt><dd>↓ {{ (session_.bytes_out / 1048576)|round(1) }} MB · ↑ {{ (session_.bytes_in / 1048576)|round(1) }} MB</dd>{% endif %}
     </dl>
   </div>
   <div class="side-stack">
+    <div class="glass pad">
+      <div class="card-title">{{ icon("sticky-note") }}Ghi chú</div>
+      <form class="note-form section" method="post" action="{{ url_for('admin_note', name=client.name) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input class="input" name="note" value="{{ client.note or '' }}" maxlength="{{ note_limit }}" autocomplete="off"
+               placeholder="Ai dùng, để làm gì" aria-label="Ghi chú">
+        <button class="btn sm" type="submit">Lưu</button>
+      </form>
+    </div>
     <div class="glass pad">
       <div class="card-title">{{ icon("calendar-clock") }}Gia hạn</div>
       {% if a.breadth() == "full" %}
@@ -70,6 +80,23 @@
         <span class="muted grow">{{ "Profile này vẫn vào được khi khóa." if client.lock_exempt else "Profile này bị chặn khi khóa." }}</span>
         <button class="btn sm" type="submit">{{ "Bỏ miễn khóa" if client.lock_exempt else "Cho miễn khóa" }}</button>
       </form>
+    </div>
+    <div class="glass pad">
+      <div class="card-title">{{ icon("link") }}Link quản lý cho người dùng</div>
+      {% if new_link %}
+      <div class="secret-row section">
+        <code class="secret link" data-abs="{{ new_link }}">{{ new_link }}</code>
+        <button class="btn sm" type="button" data-copy="{{ new_link }}" data-copy-abs>{{ icon("copy", "sm") }}<span data-copy-label>Chép</span></button>
+      </div>
+      <p class="hint">Chỉ hiện lần này. Gửi cho người dùng profile; link cũ (nếu có) đã hết hiệu lực.</p>
+      {% else %}
+      <p class="card-text">{{ "Người dùng đang có link riêng để xem, gia hạn và thu hồi." if client.has_manage_link else "Profile này chưa có link quản lý (tạo trước khi có tính năng này, hoặc qua bot)." }}</p>
+      <form class="section" method="post" action="{{ url_for('admin_link', name=client.name) }}"
+            {% if client.has_manage_link %}data-confirm="Tạo link mới? Link người dùng đang giữ sẽ hết hiệu lực."{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn sm" type="submit">{{ icon("link", "sm") }}{{ "Cấp link mới" if client.has_manage_link else "Tạo link" }}</button>
+      </form>
+      {% endif %}
     </div>
     <div class="glass pad danger-zone">
       <div class="card-title">{{ icon("circle-x") }}Thu hồi</div>

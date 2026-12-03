@@ -1,4 +1,8 @@
 {% from "_macros.html" import icon %}
+<nav class="admin-nav" aria-label="Quản trị">
+  <a href="{{ url_for('admin_dashboard') }}" {% if request.endpoint in ('admin_dashboard', 'admin_profile') %}aria-current="page"{% endif %}>{{ icon("list") }}Profile</a>
+  <a href="{{ url_for('admin_presets') }}" {% if request.endpoint and request.endpoint.startswith('admin_preset') %}aria-current="page"{% endif %}>{{ icon("sparkles") }}Điền nhanh</a>
+</nav>
 <form method="post" action="{{ url_for('admin_lock') }}" data-confirm="{{ 'Mở khóa khẩn cấp?' if locked else 'Khóa khẩn cấp: chặn mọi profile (trừ profile miễn khóa), ngắt kết nối và ngừng cấp mới?' }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="on" value="{{ '0' if locked else '1' }}">

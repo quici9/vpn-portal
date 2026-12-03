@@ -8,6 +8,7 @@ something that the next reconcile finds and finishes.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import logging
 import math
 import re
@@ -15,13 +16,13 @@ import secrets
 import string
 import subprocess
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 
 from . import firewall, openvpn, policy as pol, render
 from .config import Settings
-from .policy import Access, AccessError, Policy, format_duration
+from .policy import Access, AccessError, Policy, Preset, format_duration
 from .registry import Client, Registry, now
 
 log = logging.getLogger("vpnportal")
@@ -35,6 +36,14 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 EXISTING_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 RESERVED = {"default", "server"}
 DNS_UNIT = "vpn-portal-dns.service"
+NOTE_LIMIT = 120
+PRESET_TITLE_LIMIT = 60
+PRESET_DESC_LIMIT = 160
+
+
+def manage_digest(token: str) -> str:
+    """Only this is stored: the register never holds a working owner's link."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def is_reserved(name: str) -> bool:
@@ -66,6 +75,7 @@ class Issued:
     password: str
     token: str
     path: Path
+    manage_token: str = ""
 
 
 @dataclass
@@ -93,6 +103,26 @@ class Portal:
         # them in the meantime.
         if self.reg.db.execute("SELECT 1 FROM clients WHERE state='active' AND access IS NULL LIMIT 1").fetchone():
             self.migrate_legacy()
+        self.file_presets = policy.presets
+        self._load_presets()
+
+    def _load_presets(self) -> None:
+        """Quick fills live in the register (managed on the admin page). Those in
+        policy.toml are imported once, the first time; after that the file's are ignored."""
+        if self.reg.setting("presets_seeded") != "1":
+            if not self.reg.preset_rows():
+                for p in self.file_presets:
+                    self.reg.save_preset(p.id, p.title, p.description, p.access, p.hours)
+            self.reg.set_setting("presets_seeded", "1")
+        presets, warnings = [], []
+        for r in self.reg.preset_rows():
+            try:
+                presets.append(Preset(r["id"], r["title"], r["description"], Access.from_json(r["access"]), r["hours"]))
+            except (AccessError, ValueError, KeyError, TypeError) as e:
+                warnings.append(f"preset {r['id']} unreadable: {e}")
+        kept, more = pol.fit_presets(self.policy, presets)
+        self.policy = replace(self.policy, presets=tuple(kept),
+                              warnings=tuple(self.policy.warnings) + tuple(warnings + more))
 
     # ------------------------------------------------------------------ helpers
     @contextmanager
@@ -197,8 +227,10 @@ class Portal:
 
     # ------------------------------------------------------------------ issue
     def issue(self, *, name: str, access: Access, hours: int, actor: str, via: str,
-              origin: str | None, tg_user_id: int | None = None, preset: str | None = None) -> Issued:
+              origin: str | None, tg_user_id: int | None = None, preset: str | None = None,
+              note: str | None = None) -> Issued:
         problem = name_problem(name)
+        note = pol.clean_text(note, NOTE_LIMIT) or None
         if problem:
             raise PortalError(problem)
         with self.locked():
@@ -232,11 +264,13 @@ class Portal:
             token = secrets.token_urlsafe(24)
             path = self.s.ovpn_dir / f"{token}.ovpn"
             password = generate_password()
+            manage_token = secrets.token_urlsafe(32)
             client = None
             try:
                 client = self.reg.add(name=name, access=access, ip=ip, expires_at=expires,
                                       cert_expires=now() + timedelta(days=cert_days), created_via=via,
-                                      created_from=origin, tg_user_id=tg_user_id, preset=preset)
+                                      created_from=origin, tg_user_id=tg_user_id, preset=preset,
+                                      note=note, manage_hash=manage_digest(manage_token))
                 # rules, routes and names exist before the certificate can connect
                 self._write_ccd(client)
                 self._apply_firewall()
@@ -272,7 +306,7 @@ class Portal:
             self.reg.audit(actor, "issue", name,
                            f"{access.breadth()} hours={hours} ip={ip} cert_days={cert_days} "
                            f"access={'; '.join(access.summary())}"[:500])
-            return Issued(client, password, token, path)
+            return Issued(client, password, token, path, manage_token)
 
     def _patch_ovpn(self, path: Path) -> None:
         if not (self.s.extra_remotes or self.s.ovpn_extra_config):
@@ -392,6 +426,76 @@ class Portal:
             self.reg.set_expiry(c.id, new_exp)
             self.reg.audit(actor, "renew", name, f"hours={hours} until={new_exp:%Y-%m-%d %H:%M}Z")
             return self.reg.by_id(c.id)
+
+    def set_note(self, name: str, note: str | None, *, actor: str) -> None:
+        c = self.reg.by_name(name)
+        if c is None:
+            raise PortalError(f"Không có profile «{name}».")
+        note = pol.clean_text(note, NOTE_LIMIT) or None
+        self.reg.set_note(c.id, note)
+        self.reg.audit(actor, "note", name, note or "(bỏ ghi chú)")
+
+    def new_manage_link(self, name: str, *, actor: str) -> str:
+        """A new owner's link for the profile; the previous one stops working."""
+        with self.locked():
+            c = self.reg.by_name(name)
+            if c is None:
+                raise PortalError(f"Không có profile «{name}».")
+            token = secrets.token_urlsafe(32)
+            self.reg.set_manage_hash(c.id, manage_digest(token))
+            self.reg.audit(actor, "manage-link", name, "link mới, link cũ hết hiệu lực")
+            return token
+
+    def by_manage_token(self, token: str) -> Client | None:
+        if not token or len(token) > 100:
+            return None
+        return self.reg.by_manage_hash(manage_digest(token))
+
+    def touch_seen(self) -> bool:
+        """Record which profiles have a session now. False: the server did not answer."""
+        sess = openvpn.sessions(self.s)
+        if sess is None:
+            return False
+        self.reg.touch_seen([x.name for x in sess])
+        return True
+
+    # ------------------------------------------------------------------ quick fills
+    def save_preset(self, pid: str, title: str, description: str, access: Access, hours: int,
+                    *, actor: str, replaces: str | None = None) -> None:
+        pid = (pid or "").strip().lower()
+        problem = pol.preset_id_problem(pid)
+        if problem:
+            raise PortalError(problem)
+        title = pol.clean_text(title, PRESET_TITLE_LIMIT)
+        if not title:
+            raise PortalError("Đặt tên hiển thị cho mẫu.")
+        description = pol.clean_text(description, PRESET_DESC_LIMIT)
+        problems = [msg for _, msg in self.policy.check(access)]
+        if problems:
+            raise PortalError(problems[0])
+        msg = self.policy.check_hours(access, hours)
+        if msg:
+            raise PortalError(msg)
+        with self.locked():
+            ids = {r["id"] for r in self.reg.preset_rows()}
+            if replaces and replaces not in ids:
+                raise PortalError(f"Không còn mẫu «{replaces}».")
+            if pid in ids and pid != replaces:
+                raise PortalError(f"Đã có mẫu mã «{pid}».")
+            self.reg.save_preset(pid, title, description, access, hours, replaces=replaces)
+            self.reg.audit(actor, "preset-save", None,
+                           f"{pid}{f' (was {replaces})' if replaces and replaces != pid else ''}: {title}; "
+                           f"{'; '.join(access.summary())}; hours={hours}"[:500])
+
+    def delete_preset(self, pid: str, *, actor: str) -> None:
+        with self.locked():
+            if not self.reg.delete_preset(pid):
+                raise PortalError(f"Không có mẫu «{pid[:32]}».")
+            self.reg.audit(actor, "preset-delete", None, pid)
+
+    def move_preset(self, pid: str, delta: int, *, actor: str) -> None:
+        with self.locked():
+            self.reg.move_preset(pid, delta)
 
     def update_access(self, name: str, access: Access, *, actor: str) -> Client:
         """Change what a profile may reach. The client reconnects at once for new routes;

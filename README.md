@@ -19,8 +19,12 @@ không, và dùng bao lâu. Dành cho máy chủ cài bằng
 - **Vòng đời có sổ (SQLite):** cấp, đổi quyền, gia hạn, thu hồi (client bị ngắt ngay), hết hạn
   tự động, file `.ovpn` tải một lần rồi xoá, nhắc hết hạn qua Telegram, khóa khẩn cấp, đối soát
   dọn rác, nhật ký mọi thao tác.
-- **Trang quản trị:** tổng quan, danh sách lọc được, trang chi tiết từng profile (sửa quyền,
-  gia hạn, miễn khóa, thu hồi, gói bị chặn, lịch sử).
+- **Trang quản trị:** tổng quan, danh sách lọc được (cả "lâu không dùng"), thao tác hàng loạt
+  (gia hạn, thu hồi), xuất CSV, trang chi tiết từng profile (sửa quyền, ghi chú, gia hạn, miễn
+  khóa, link cho người dùng, thu hồi, gói bị chặn, lịch sử), quản lý mẫu điền nhanh.
+- **Người tạo tự quản lý:** sau khi tạo, người dùng nhận một link riêng để xem hạn, gia hạn
+  trong giới hạn, sửa ghi chú và thu hồi profile của mình, không cần đăng nhập. Sổ chỉ giữ
+  băm SHA-256 của link.
 
 Trang cấp profile **không yêu cầu đăng nhập**: ranh giới thật sự là ai tới được trang. Đặt
 trang sau nginx và chỉ mở cho mạng cần thiết.
