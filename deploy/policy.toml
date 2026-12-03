@@ -33,6 +33,13 @@ domains = ["lan"]
 [dns]
 upstream = []
 
+# Root certificates users must install to trust the HTTPS services behind the VPN (public
+# files; a private CA with name constraints is best). Offered for download, with their
+# SHA-256 and install steps, after a profile is made and on the owner's page.
+# [[root_certs]]
+# title = "Chứng chỉ gốc nội bộ"
+# file = "/etc/vpn-portal/ca/internal-root.crt"
+
 # Clients the register does not know (made by hand) may reach only this.
 [default]
 targets = ["192.168.1.26 tcp/443"]

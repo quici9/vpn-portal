@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, breadth_badge %}
+{% from "_macros.html" import icon, breadth_badge, root_certs %}
 {% block title %}Profile {{ issued.client.name }} đã sẵn sàng{% endblock %}
 {% block page_class %}narrow{% endblock %}
 {% block body %}
@@ -57,6 +57,8 @@
       {% for n in names %}<code>{{ n }}</code>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
     {% endif %}
   </section>
+
+  {{ root_certs(policy) }}
 </div>
 <p class="section"><a class="backlink" href="{{ url_for('index') }}">{{ icon("arrow-left", "sm") }}Tạo profile khác</a></p>
 {% endblock %}

@@ -15,6 +15,9 @@ Three text forms of a target, all parsed here:
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import ipaddress
 import json
 import re
@@ -294,6 +297,39 @@ class Preset:
 
 
 @dataclass(frozen=True)
+class RootCert:
+    """A root certificate users install so the services behind the VPN are trusted."""
+    title: str
+    pem: str
+    fingerprint: str      # SHA-256 of the DER, as AA:BB:...
+    slug: str             # file name offered for download
+    sha1: str = ""        # what Windows shows as "Thumbprint" 
+
+
+PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END CERTIFICATE-----")
+
+
+def read_root_cert(path: Path, title: str, index: int) -> RootCert:
+    """One PEM certificate (public), its fingerprint computed here for users to compare."""
+    text = Path(path).read_text(encoding="ascii")
+    found = PEM_CERT.findall(text)
+    if len(found) != 1:
+        raise ValueError("expected exactly one PEM certificate")
+    try:
+        der = base64.b64decode("".join(found[0].split()), validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(f"bad base64: {e}") from None
+    digest = hashlib.sha256(der).hexdigest().upper()
+    pem = "-----BEGIN CERTIFICATE-----\n" + "\n".join(
+        base64.b64encode(der).decode()[i:i + 64] for i in range(0, len(base64.b64encode(der)), 64)
+    ) + "\n-----END CERTIFICATE-----\n"
+    slug = re.sub(r"[^a-z0-9]+", "-", unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()).strip("-")
+    sha1 = hashlib.sha1(der).hexdigest().upper()  # noqa: S324 - only to compare with Windows' display
+    return RootCert(title, pem, ":".join(digest[i:i + 2] for i in range(0, 64, 2)),
+                    f"{slug or 'root'}-{index + 1}-ca.crt", " ".join(sha1[i:i + 4] for i in range(0, 40, 4)))
+
+
+@dataclass(frozen=True)
 class Policy:
     networks: tuple[ipaddress.IPv4Network, ...]
     allow_internet: bool
@@ -311,6 +347,7 @@ class Policy:
     max_per_address: int = 10
     reserve_addresses: int = 20
     upstream_dns: tuple[ipaddress.IPv4Address, ...] = ()
+    root_certs: tuple[RootCert, ...] = ()
     warnings: tuple[str, ...] = ()
 
     @property
@@ -437,7 +474,7 @@ def parse(data: dict) -> Policy:
 
 def _parse(data: dict) -> Policy:
     _keys("top level", data, {"limits", "scope", "default", "names", "presets", "dns",
-                              "reminder_days", "ovpn_ttl_hours"})
+                              "reminder_days", "ovpn_ttl_hours", "root_certs"})
     limits = data.get("limits") or {}
     scope = data.get("scope") or {}
     dns = data.get("dns") or {}
@@ -513,7 +550,21 @@ def _parse(data: dict) -> Policy:
                               acc, hours))
     pol = replace(pol, default=default)
     kept, warnings = fit_presets(pol, presets)
-    return replace(pol, presets=tuple(kept), warnings=tuple(warnings))
+    # Root certificates users install to trust services behind the VPN. A file that cannot
+    # be read is left out with a warning: it must not take the page down.
+    certs = []
+    for i, raw in enumerate(data.get("root_certs") or []):
+        if not isinstance(raw, dict):
+            raise _bad("root_certs: each entry is a table with title and file")
+        _keys(f"root_certs[{i}]", raw, {"title", "file"})
+        title = clean_text(raw.get("title"), 80)
+        if not title or not raw.get("file"):
+            raise _bad(f"root_certs[{i}]: title and file are both needed")
+        try:
+            certs.append(read_root_cert(Path(str(raw["file"])), title, i))
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            warnings.append(f"root certificate {title} left out: {e}")
+    return replace(pol, presets=tuple(kept), root_certs=tuple(certs), warnings=tuple(warnings))
 
 
 def fit_presets(pol: Policy, presets) -> tuple[list[Preset], list[str]]:

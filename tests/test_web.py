@@ -238,3 +238,28 @@ def test_tokens_are_redacted_in_the_request_log(web):
     rec = logging.LogRecord("werkzeug", logging.INFO, "x", 1, "GET /d/secret123 done", None, None)
     app._RedactTokens().filter(rec)
     assert "secret123" not in rec.getMessage()
+
+
+def test_root_certificates_are_offered(tmp_path, monkeypatch, web):
+    import base64, hashlib
+    from vpnportal import policy as P
+    der = b"0\x82fake-der-bytes" * 5
+    pem = "-----BEGIN CERTIFICATE-----\n" + base64.b64encode(der).decode() + "\n-----END CERTIFICATE-----\n"
+    f = tmp_path / "root.crt"
+    f.write_text(pem)
+    pol = P.load(ROOT / "deploy" / "policy.toml")
+    data = __import__("tomllib").loads((ROOT / "deploy" / "policy.toml").read_text())
+    data["root_certs"] = [{"title": "Gốc nội bộ", "file": str(f)}, {"title": "Mất", "file": str(tmp_path / "none")}]
+    got = P.parse(data)
+    (c,) = got.root_certs
+    want = hashlib.sha256(der).hexdigest().upper()
+    assert c.fingerprint.replace(":", "") == want and c.slug == "goc-noi-bo-1-ca.crt"
+    assert any("Mất" in w for w in got.warnings)
+    app = sys.modules["app"]
+    monkeypatch.setattr(app.pol, "load_live", lambda *a, **k: got)
+    r = web.get("/ca/0/goc-noi-bo-1-ca.crt")
+    assert r.status_code == 200 and b"BEGIN CERTIFICATE" in r.data
+    assert r.headers["Content-Type"].startswith("application/x-x509-ca-cert")
+    assert web.get("/ca/0/other.crt").status_code == 404 and web.get("/ca/5/x.crt").status_code == 404
+    with pytest.raises(P.AccessError):
+        P.parse({**data, "root_certs": [{"title": "x", "file": str(f), "extra": 1}]})

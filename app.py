@@ -254,7 +254,7 @@ def create():
         return again(str(e))
     log.info("issued %s (%s) for %s", name, access.breadth(), ip)
     # Rendered directly, not via a redirect: the password is never stored anywhere.
-    return render_template("issued.html", issued=issued, ttl=p.policy.ovpn_ttl_hours,
+    return render_template("issued.html", issued=issued, ttl=p.policy.ovpn_ttl_hours, policy=p.policy,
                            names=sorted(set(p.policy.names) | set(access.names())))
 
 
@@ -270,6 +270,16 @@ def download(token: str):
     p.reg.audit(f"web:{client_ip()}", "download", client.name)
     return send_file(BytesIO(data), as_attachment=True, download_name=f"{client.name}.ovpn",
                      mimetype="application/x-openvpn-profile")
+
+
+@app.get("/ca/<int:index>/<filename>")
+def root_cert(index: int, filename: str):
+    """A root certificate from the policy (public information)."""
+    certs = portal().policy.root_certs
+    if index >= len(certs) or certs[index].slug != filename:
+        abort(404)
+    return Response(certs[index].pem, mimetype="application/x-x509-ca-cert",
+                    headers={"Content-Disposition": f"attachment; filename={certs[index].slug}"})
 
 
 @app.get("/status")
@@ -477,7 +487,7 @@ def manage(token: str):
     p, c = _owner(token)
     sess = {s.name: s for s in (openvpn.sessions(SETTINGS) or [])}
     a = p.access_of(c)
-    return render_template("manage.html", client=c, access=a, token=token, locked=p.is_locked,
+    return render_template("manage.html", client=c, access=a, token=token, locked=p.is_locked, policy=p.policy,
                            online=c.name in sess, seen=describe_seen(c, c.name in sess),
                            describe_expiry=describe_expiry, note_limit=NOTE_LIMIT,
                            max_label=format_duration(p.policy.max_hours(a)), renewable=a.breadth() != "full")

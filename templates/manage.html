@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, breadth_badge %}
+{% from "_macros.html" import icon, breadth_badge, root_certs %}
 {% block title %}Profile {{ client.name }}{% endblock %}
 {% block page_class %}narrow{% endblock %}
 {% block body %}
@@ -25,6 +25,8 @@
     </dl>
     <p class="card-text">Muốn đổi nơi được vào: tạo profile mới rồi thu hồi profile này, hoặc nhờ quản trị.</p>
   </section>
+
+  {{ root_certs(policy) }}
 
   <section class="glass secret-card">
     <div class="card-title">{{ icon("calendar-clock") }}Gia hạn</div>

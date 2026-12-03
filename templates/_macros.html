@@ -69,6 +69,31 @@
 {% if state.errors.get(-1) %}<p class="error-text" data-global-error>{{ icon("triangle-alert", "sm") }}<span>{{ state.errors.get(-1) }}</span></p>{% endif %}
 {%- endmacro %}
 
+{% macro root_certs(policy) -%}
+{% if policy and policy.root_certs %}
+<section class="glass secret-card" id="root-ca">
+  <div class="card-title">{{ icon("shield-check") }}Cài chứng chỉ gốc<span class="once">{{ icon("info", "sm") }}Làm một lần cho mỗi máy</span></div>
+  <p class="card-text">Trang nội bộ dùng chứng chỉ do tổ chức tự cấp. Chưa cài chứng chỉ gốc thì trình duyệt báo
+    <i>Your connection is not private</i> (<code>NET::ERR_CERT_AUTHORITY_INVALID</code>) và không cho vào.</p>
+  {% for c in policy.root_certs %}
+  <div class="ca-row">
+    <a class="btn" href="{{ url_for('root_cert', index=loop.index0, filename=c.slug) }}" download>{{ icon("download") }}{{ c.title }}</a>
+    <span class="ca-fp"><span class="faint">SHA-1 (Thumbprint)</span> <code>{{ c.sha1 }}</code><br>
+      <span class="faint">SHA-256</span> <code>{{ c.fingerprint }}</code></span>
+  </div>
+  {% endfor %}
+  <ol class="ca-steps">
+    <li><b>Windows:</b> mở file vừa tải, <i>Install Certificate…</i>, chọn <i>Current User</i>,
+      <i>Place all certificates in the following store</i>, <i>Browse</i>, <i>Trusted Root Certification Authorities</i>, Finish, Yes.</li>
+    <li><b>Kiểm tra trước khi cài:</b> tab <i>Details</i> của chứng chỉ, dòng <i>Thumbprint</i> phải khớp mã SHA-1 ở trên (khác thì đừng cài).</li>
+    <li><b>Mở lại trình duyệt</b> (đóng hẳn mọi cửa sổ). Firefox có kho riêng: <i>Settings</i>, <i>Certificates</i>, <i>View Certificates</i>, <i>Authorities</i>, <i>Import</i>.
+      Điện thoại: mở file, cài trong phần <i>Cài đặt</i> mục chứng chỉ (iPhone còn phải bật tin cậy đầy đủ trong <i>Giới thiệu</i>, <i>Cài đặt tin cậy chứng nhận</i>).</li>
+  </ol>
+  <p class="hint">Chứng chỉ gốc này chỉ có hiệu lực cho các trang nội bộ đã khai khi tạo nó, không dùng được để giả trang khác.</p>
+</section>
+{% endif %}
+{%- endmacro %}
+
 {% macro preview(state, policy, title="Xem trước") -%}
 <h3>{{ title }}</h3>
 <div class="gauge" data-gauge data-breadth="{{ state.breadth }}">

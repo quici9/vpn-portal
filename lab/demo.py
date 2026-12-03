@@ -123,7 +123,7 @@ def demo_issued():
     first_name = next(iter(p.policy.names), "app.lan")
     access = pol.build_access([pol.parse_target_text(f"{p.policy.names.get(first_name, '192.168.1.26')} tcp/443 {first_name}")])
     issued = p.issue(name=name, access=access, hours=180 * 24, actor="demo", via="web", origin="127.0.0.1")
-    return webapp.render_template("issued.html", issued=issued, ttl=p.policy.ovpn_ttl_hours,
+    return webapp.render_template("issued.html", issued=issued, ttl=p.policy.ovpn_ttl_hours, policy=p.policy,
                                   names=sorted(set(p.policy.names) | set(access.names())))
 
 

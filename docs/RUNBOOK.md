@@ -112,6 +112,11 @@ hoặc rút ngắn thời hạn, kèm cảnh báo trên trang Điền nhanh, ch�
   được Internet. Profile đi Internet qua VPN: khi có `upstream`, resolver của VPN là DNS duy
   nhất của nó (trả lời `.lan`, chuyển tiếp phần còn lại); khi không có, nó giữ DNS mà
   `server.conf` đẩy và không phân giải được tên `.lan`.
+- `[[root_certs]]` (`title`, `file`): chứng chỉ gốc người dùng phải cài để tin các trang HTTPS
+  nội bộ. Trang sau khi tạo profile và trang của người dùng hiện nút tải, dấu vân tay SHA-256
+  và các bước cài. Đặt tệp ở `/etc/vpn-portal/ca/` (đọc được bởi dịch vụ). Khi dịch vụ nội bộ
+  đổi CA gốc: chép tệp mới đè lên, không cần khởi động lại. Tệp không đọc được thì bị bỏ qua,
+  kèm cảnh báo trong `check-policy`.
 - `limits.max_per_telegram_user`: số profile đang hiệu lực tối đa của một tài khoản Telegram.
   `limits.max_per_address`: số profile (còn hiệu lực) một địa chỉ đã tạo từ trang web trong 24 giờ
   qua; quá thì địa chỉ đó phải chờ.
