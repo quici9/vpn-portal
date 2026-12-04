@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon, breadth_badge, root_certs %}
+{% from "_macros.html" import icon, breadth_badge %}
 {% block title %}Profile {{ issued.client.name }} đã sẵn sàng{% endblock %}
 {% block page_class %}narrow{% endblock %}
 {% block body %}
@@ -63,7 +63,6 @@
     {% endif %}
   </section>
 
-  {{ root_certs(policy) }}
 </div>
 <p class="section">{% if back %}<a class="backlink" href="{{ back }}">{{ icon("arrow-left", "sm") }}Quay lại profile</a>
   {% else %}<a class="backlink" href="{{ url_for('index') }}">{{ icon("arrow-left", "sm") }}Tạo profile khác</a>{% endif %}</p>

@@ -281,16 +281,6 @@ def download(token: str):
                      mimetype="application/x-openvpn-profile")
 
 
-@app.get("/ca/<int:index>/<filename>")
-def root_cert(index: int, filename: str):
-    """A root certificate from the policy (public information)."""
-    certs = portal().policy.root_certs
-    if index >= len(certs) or certs[index].slug != filename:
-        abort(404)
-    return Response(certs[index].pem, mimetype="application/x-x509-ca-cert",
-                    headers={"Content-Disposition": f"attachment; filename={certs[index].slug}"})
-
-
 @app.get("/status")
 def status():
     up = openvpn.sessions(SETTINGS) is not None
